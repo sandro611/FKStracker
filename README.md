@@ -127,6 +127,7 @@ turns into a smooth, evolving texture rather than a slowed-down copy.
   sound.
 
 ## Effect keys and the wheel
+Don't have a Knob? Need a knob? Now you have a knob. You little knob:)
 
 Keys **1-9** write an effect to the highlighted line: `1` glide, `2` vibrato, `3` arpeggio,
 `4` roll, `5` delay, `6` cut, `7` stretch, `8` retrigger, `9` reverse.
