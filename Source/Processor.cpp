@@ -9,7 +9,8 @@ static_assert(FT_SAME(CmdExtend, kExtend) && FT_SAME(CmdVibrato, kVibrato) && FT
               && FT_SAME(CmdSlideUp, kSlideUp) && FT_SAME(CmdSlideDown, kSlideDown) && FT_SAME(CmdTremolo, kTremolo)
               && FT_SAME(CmdVolumeSlide, kVolumeSlide) && FT_SAME(CmdPan, kPan) && FT_SAME(CmdSampleOffset, kSampleOffset)
               && FT_SAME(CmdRetrigger, kRetrigger) && FT_SAME(CmdReverse, kReverse) && FT_SAME(CmdStretch, kStretch)
-              && FT_SAME(CmdStretchWindow, kStretchWindow) && FT_SAME(CmdLevel, kLevel) && FT_SAME(numCommands, kNumCommands),
+              && FT_SAME(CmdStretchWindow, kStretchWindow) && FT_SAME(CmdLevel, kLevel) && FT_SAME(CmdPitchSlide, kPitchSlide)
+              && FT_SAME(numCommands, kNumCommands),
               "Command numbers in Processor.h and TrackerEngine.h must agree");
 #undef FT_SAME
 
@@ -781,6 +782,7 @@ juce::String FrankensteinAudioProcessor::commandName(int command)
         case CmdStretch:       return "Time Stretch";
         case CmdStretchWindow: return "Stretch Window";
         case CmdLevel:         return "Note Level";
+        case CmdPitchSlide:    return "Pitch Slide";
         default:               return "---";
     }
 }
@@ -806,6 +808,7 @@ char FrankensteinAudioProcessor::commandLetter(int command)
         case CmdStretch:       return 'S';
         case CmdStretchWindow: return 'W';
         case CmdLevel:         return 'L';
+        case CmdPitchSlide:    return 'P';
         default:               return '-';
     }
 }
