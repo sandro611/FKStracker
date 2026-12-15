@@ -104,7 +104,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return "FrankensteinTracker2"; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }      // incoming notes are ignored; some hosts want an instrument to have MIDI in
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 5.0; }

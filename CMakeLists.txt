@@ -26,7 +26,7 @@ juce_add_plugin(FrankensteinTracker2
     COMPANY_NAME              "Open Audio"
     IS_SYNTH                  TRUE
     NEEDS_MIDI_OUTPUT         TRUE
-    NEEDS_MIDI_INPUT          FALSE
+    NEEDS_MIDI_INPUT          TRUE
     IS_MIDI_EFFECT            FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD   FALSE

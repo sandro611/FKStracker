@@ -103,7 +103,7 @@ juce::AudioProcessor::BusesProperties FrankensteinAudioProcessor::makeBusesPrope
 {
     auto buses = BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true);
     for (int channel = 0; channel < channelCount; ++channel)
-        buses = buses.withOutput("Track " + juce::String(channel + 1), juce::AudioChannelSet::stereo(), true);
+        buses = buses.withOutput("Track " + juce::String(channel + 1), juce::AudioChannelSet::stereo(), false);   // off until the host switches it on
     return buses;
 }
 
