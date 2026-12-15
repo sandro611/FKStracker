@@ -60,7 +60,7 @@ ends.
 
 | Letter | Effect | Values | Lasts (until) |
 |---|---|---|---|
-| `S` | **Time stretch** (Paulstretch) | `xy` = amount: `00` off, `FF` freeze, otherwise `2^(xy/20)`. `14`=2×, `28`=4×, `3C`=8×, `50`=16×, `78`=64× | note |
+| `S` | **Time stretch** | `xy` = amount: `00` off, `FF` freeze, otherwise `2^(xy/20)`. `14`=2×, `28`=4×, `3C`=8×, `50`=16×, `78`=64× | note |
 | `W` | Stretch window size | `x` 0 (46 ms, punchy) to 4 (740 ms, smooth) | note |
 | `0` | Arpeggio | root, `+x`, `+y` semitones, stepping each tick | line |
 | `1` | Slide up | `xy`/32 semitones per tick | line |
@@ -106,7 +106,7 @@ stretch starts.
 
 ### Time stretching
 
-`S` is Paul's Extreme Sound Stretch: the sound is cut into overlapping windows,
+`S` is Sound Stretch: the sound is cut into overlapping windows,
 each window's spectrum keeps its magnitudes but gets random phases, and the
 windows are put back together while the read position moves through the slice
 `xy`-times more slowly than the output. Pitch is unchanged, and the result
@@ -255,6 +255,8 @@ The clip selector has two playback modes:
   clip reaches its end.
 
 Quantized mode is intended for live performance and seamless pattern changes.
+
+## Automation - Every Parameter within this plugin can be automated in the DAW.
 
 ## Mouse
 
