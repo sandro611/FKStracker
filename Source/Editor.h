@@ -259,28 +259,28 @@ private:
     int dropTrack = -1;
 
     juce::ComboBox commandBox;
-    juce::Slider commandValueX;
-    juce::Slider commandValueY;
-    std::array<juce::Slider, 4> commandExtra;
+    WheelSlider commandValueX;
+    WheelSlider commandValueY;
+    std::array<WheelSlider, 4> commandExtra;
     std::array<juce::Label, 4> commandExtraLabel;
     std::array<juce::String, 4> commandExtraName;
     int configuredExtraCommand = -1;
 
-    juce::Slider trimStartSlider;
-    juce::Slider trimEndSlider;
-    juce::Slider fadeInSlider;
-    juce::Slider fadeOutSlider;
-    juce::Slider gainSlider;
+    WheelSlider trimStartSlider;
+    WheelSlider trimEndSlider;
+    WheelSlider fadeInSlider;
+    WheelSlider fadeOutSlider;
+    WheelSlider gainSlider;
     juce::TextButton normalizeButton { "NORMALIZE" };
     juce::TextButton reverseSampleButton { "REVERSE" };
     juce::TextButton clearTrimButton { "CLEAR TRIM" };
     juce::ToggleButton loopButton { "LOOP SLICE" };
-    juce::Slider tuneSemiSlider;
-    juce::Slider tuneCentsSlider;
+    WheelSlider tuneSemiSlider;
+    WheelSlider tuneCentsSlider;
 
-    juce::Slider velocitySlider;
-    juce::Slider tempoSlider;
-    juce::Slider masterSlider;
+    WheelSlider velocitySlider;
+    WheelSlider tempoSlider;
+    WheelSlider masterSlider;
     juce::TextButton loadSampleButton { "LOAD SAMPLE" };
     juce::TextButton clearSampleButton { "CLEAR SAMPLE" };
     juce::TextButton libraryFolderButton { "LIB FOLDER" };
@@ -328,12 +328,12 @@ private:
     juce::Label gainLabel;
     juce::Label tuneLabel;
     juce::ComboBox timeModeBox;
-    juce::Slider fitLinesSlider, sampleBpmSlider;
+    WheelSlider fitLinesSlider, sampleBpmSlider;
     juce::TextButton fitAutoButton;
     juce::Label timeModeLabel, fitLinesLabel, sampleBpmLabel;
 
     std::array<juce::Label, FrankensteinAudioProcessor::channelCount> trackLabels;
-    std::array<juce::Slider, FrankensteinAudioProcessor::channelCount> trackGains;
+    std::array<WheelSlider, FrankensteinAudioProcessor::channelCount> trackGains;
     std::array<juce::ToggleButton, FrankensteinAudioProcessor::channelCount> trackMutes;
     std::array<juce::ToggleButton, FrankensteinAudioProcessor::channelCount> trackSolos;
     std::unique_ptr<ComboAttachment> patternAttachment;

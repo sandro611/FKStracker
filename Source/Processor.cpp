@@ -782,7 +782,6 @@ juce::String FrankensteinAudioProcessor::commandName(int command)
         case CmdStretch:       return "Time Stretch";
         case CmdStretchWindow: return "Stretch Window";
         case CmdLevel:         return "Note Level";
-        case CmdPitchSlide:    return "Pitch Slide";
         default:               return "---";
     }
 }
@@ -808,7 +807,6 @@ char FrankensteinAudioProcessor::commandLetter(int command)
         case CmdStretch:       return 'S';
         case CmdStretchWindow: return 'W';
         case CmdLevel:         return 'L';
-        case CmdPitchSlide:    return 'P';
         default:               return '-';
     }
 }

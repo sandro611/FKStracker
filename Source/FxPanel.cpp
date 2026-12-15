@@ -115,7 +115,7 @@ public:
         auto first = true;
         for (float x = plot.getX(); x <= plot.getRight(); x += 2.0f)
         {
-            const auto db = fx::eqResponseDb(settings, sampleRate, xToFreq(x));
+            const auto db = fx::eqResponseDb(settings, sampleRate, xToFreq(x)) + fx::filterResponseDb(settings, sampleRate, xToFreq(x));
             const auto y = gainToY(static_cast<float>(juce::jlimit(-fx::kMaxEqGain, fx::kMaxEqGain, static_cast<float>(db))));
             if (first)
                 curve.startNewSubPath(x, y);
@@ -346,6 +346,45 @@ FxPanel::FxPanel(FrankensteinAudioProcessor& processorToUse) : processor(process
         };
     }
 
+    // High-pass / low-pass filters (each has a switch, a frequency and a Q).
+    for (auto* button : { &hpfOnButton, &lpfOnButton })
+    {
+        styleFxButton(*button, true);
+        addAndMakeVisible(*button);
+    }
+    hpfOnButton.setTooltip("High-pass filter: cuts everything below the frequency (12 dB per octave)");
+    lpfOnButton.setTooltip("Low-pass filter: cuts everything above the frequency (12 dB per octave)");
+    for (auto* label : { &hpfFreqLabel, &hpfQLabel, &lpfFreqLabel, &lpfQLabel })
+    {
+        styleFxLabel(*label);
+        addAndMakeVisible(*label);
+    }
+    for (auto* slider : { &hpfFreqSlider, &lpfFreqSlider })
+    {
+        slider->setRange(fx::kMinFreq, fx::kMaxFreq, 1.0);
+        slider->setSkewFactorFromMidPoint(1000.0);
+    }
+    for (auto* slider : { &hpfQSlider, &lpfQSlider })
+    {
+        slider->setRange(0.3, 10.0, 0.01);
+        slider->setSkewFactorFromMidPoint(1.0);
+        slider->setDoubleClickReturnValue(true, 0.707);
+    }
+    hpfFreqSlider.setDoubleClickReturnValue(true, 80.0);
+    lpfFreqSlider.setDoubleClickReturnValue(true, 12000.0);
+    for (auto* slider : { &hpfFreqSlider, &hpfQSlider, &lpfFreqSlider, &lpfQSlider })
+    {
+        styleFxSlider(*slider);
+        addAndMakeVisible(*slider);
+    }
+
+    hpfOnButton.onClick = [this] { if (!updating) { current.hpf.on = hpfOnButton.getToggleState(); commit(false); } };
+    lpfOnButton.onClick = [this] { if (!updating) { current.lpf.on = lpfOnButton.getToggleState(); commit(false); } };
+    hpfFreqSlider.onValueChange = [this] { if (!updating) { current.hpf.freq = static_cast<float>(hpfFreqSlider.getValue()); commit(false); } };
+    hpfQSlider.onValueChange = [this] { if (!updating) { current.hpf.q = static_cast<float>(hpfQSlider.getValue()); commit(false); } };
+    lpfFreqSlider.onValueChange = [this] { if (!updating) { current.lpf.freq = static_cast<float>(lpfFreqSlider.getValue()); commit(false); } };
+    lpfQSlider.onValueChange = [this] { if (!updating) { current.lpf.q = static_cast<float>(lpfQSlider.getValue()); commit(false); } };
+
     // Four compressor bands, five controls each.
     for (size_t band = 0; band < fx::kCompBands; ++band)
     {
@@ -492,6 +531,9 @@ FxPanel::FxPanel(FrankensteinAudioProcessor& processorToUse) : processor(process
     for (auto* component : std::initializer_list<juce::Component*> { graph.get(), &eqOnButton, &compOnButton, &resetEqButton, &resetCompButton,
                                                                       &bandLabel, &freqLabel, &gainLabel, &qLabel, &freqSlider, &gainSlider, &qSlider })
         pageOne.push_back(component);
+    for (auto* component : std::initializer_list<juce::Component*> { &hpfOnButton, &lpfOnButton, &hpfFreqLabel, &hpfQLabel, &lpfFreqLabel, &lpfQLabel,
+                                                                      &hpfFreqSlider, &hpfQSlider, &lpfFreqSlider, &lpfQSlider })
+        pageOne.push_back(component);
     for (size_t i = 0; i < crossoverSliders.size(); ++i)
     {
         pageOne.push_back(&crossoverSliders[i]);
@@ -589,6 +631,13 @@ void FxPanel::refreshControls()
     gainSlider.setValue(band.gain, juce::dontSendNotification);
     qSlider.setValue(band.q, juce::dontSendNotification);
 
+    hpfOnButton.setToggleState(current.hpf.on, juce::dontSendNotification);
+    lpfOnButton.setToggleState(current.lpf.on, juce::dontSendNotification);
+    hpfFreqSlider.setValue(current.hpf.freq, juce::dontSendNotification);
+    hpfQSlider.setValue(current.hpf.q, juce::dontSendNotification);
+    lpfFreqSlider.setValue(current.lpf.freq, juce::dontSendNotification);
+    lpfQSlider.setValue(current.lpf.q, juce::dontSendNotification);
+
     for (size_t i = 0; i < crossoverSliders.size(); ++i)
         crossoverSliders[i].setValue(current.crossover[i], juce::dontSendNotification);
 
@@ -648,6 +697,11 @@ void FxPanel::refreshLabels()
     freqLabel.setText("FREQUENCY   " + formatFreq(band.freq), juce::dontSendNotification);
     gainLabel.setText("GAIN   " + juce::String(band.gain, 1) + " dB", juce::dontSendNotification);
     qLabel.setText("WIDTH (Q)   " + juce::String(band.q, 2), juce::dontSendNotification);
+
+    hpfFreqLabel.setText("HIGH-PASS FREQUENCY   " + formatFreq(current.hpf.freq), juce::dontSendNotification);
+    hpfQLabel.setText("Q   " + juce::String(current.hpf.q, 2), juce::dontSendNotification);
+    lpfFreqLabel.setText("LOW-PASS FREQUENCY   " + formatFreq(current.lpf.freq), juce::dontSendNotification);
+    lpfQLabel.setText("Q   " + juce::String(current.lpf.q, 2), juce::dontSendNotification);
 
     for (size_t i = 0; i < crossoverLabels.size(); ++i)
         crossoverLabels[i].setText("CROSSOVER " + juce::String(i + 1) + "   " + formatFreq(current.crossover[i]), juce::dontSendNotification);
@@ -805,7 +859,8 @@ void FxPanel::resized()
 
     constexpr int compBlock = 330;
     constexpr int bandRow = 40;
-    const auto graphHeight = juce::jlimit(110, 360, bounds.getHeight() - compBlock - bandRow - 16);
+    constexpr int filterRowHeight = 44;
+    const auto graphHeight = juce::jlimit(100, 360, bounds.getHeight() - compBlock - bandRow - filterRowHeight - 16);
     graph->setBounds(bounds.removeFromTop(graphHeight));
     bounds.removeFromTop(6);
 
@@ -820,6 +875,28 @@ void FxPanel::resized()
         row.removeFromLeft(12);
         pair.first->setBounds(cell.removeFromTop(14));
         pair.second->setBounds(cell.removeFromTop(24));
+    }
+
+    // High-pass and low-pass: a switch, then frequency and Q, for each.
+    bounds.removeFromTop(6);
+    auto filterRow = bounds.removeFromTop(38);
+    {
+        const auto half = (filterRow.getWidth() - 20) / 2;
+        const auto placeFilter = [&](juce::Rectangle<int> r, juce::TextButton& onButton, juce::Label& freqLabelRef, WheelSlider& freqSliderRef,
+                                     juce::Label& qLabelRef, WheelSlider& qSliderRef)
+        {
+            onButton.setBounds(r.removeFromLeft(54).withTrimmedTop(6));
+            r.removeFromLeft(10);
+            auto freqCell = r.removeFromLeft(r.getWidth() * 2 / 3 - 5);
+            r.removeFromLeft(10);
+            freqLabelRef.setBounds(freqCell.removeFromTop(14));
+            freqSliderRef.setBounds(freqCell.removeFromTop(22));
+            qLabelRef.setBounds(r.removeFromTop(14));
+            qSliderRef.setBounds(r.removeFromTop(22));
+        };
+        placeFilter(filterRow.removeFromLeft(half), hpfOnButton, hpfFreqLabel, hpfFreqSlider, hpfQLabel, hpfQSlider);
+        filterRow.removeFromLeft(20);
+        placeFilter(filterRow, lpfOnButton, lpfFreqLabel, lpfFreqSlider, lpfQLabel, lpfQSlider);
     }
 
     bounds.removeFromTop(10);

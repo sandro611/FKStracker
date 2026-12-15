@@ -39,7 +39,7 @@ public:
         CmdStretch,      // Sxy  time stretch: 00 off, FF freeze, else 2^(xy/20) (stays with the note)
         CmdStretchWindow,// Wx   stretch window 0 (46 ms) to 4 (740 ms) (stays with the note)
         CmdLevel,        // Lxy  note level, FF full (stays with the note)
-        CmdPitchSlide,   // Pxy  signed pitch slide per tick: 00-7F up, 80-FF down, xy/32 semitones per tick
+        CmdPitchSlide,   // unused placeholder: the old glide effect was replaced by Extend (CmdExtend)
         numCommands
     };
 
