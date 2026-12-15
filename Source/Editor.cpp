@@ -1487,6 +1487,8 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     lengthBox.addItemList(makeLengthNames(), 1);
     styleCombo(patternBox);
     styleCombo(clipModeBox);
+    clipModeBox.addItem("Free: any time", 1);
+    clipModeBox.addItem("Quantized: at clip end", 2);
     clipModeBox.setTooltip("Free: a clip change happens at once. Quantized: it waits until the clip that is playing has finished");
     addAndMakeVisible(clipModeBox);
     styleCombo(lengthBox);
