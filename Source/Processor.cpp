@@ -153,6 +153,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout FrankensteinAudioProcessor::
 
     layout.push_back(std::make_unique<AudioParameterChoice>(ParameterID { "pattern", 1 }, "Pattern", makePatternNames(), 0));
     layout.push_back(std::make_unique<AudioParameterChoice>(ParameterID { "length", 1 }, "Pattern length", makeLengthNames(), 2));
+    layout.push_back(std::make_unique<AudioParameterChoice>(ParameterID { "clipMode", 1 }, "Clip change",
+                                                            StringArray { "Free: any time", "Quantized: at clip end" }, 0));
     layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { "tempo", 1 }, "Tempo", NormalisableRange<float>(40.0f, 240.0f, 0.1f), 120.0f));
     layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { "master", 1 }, "Master", NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.8f));
     layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { "run", 1 }, "Run", false));
@@ -305,6 +307,7 @@ void FrankensteinAudioProcessor::cacheParameterPointers()
     cache.master = parameters.getRawParameterValue("master");
     cache.tempo = parameters.getRawParameterValue("tempo");
     cache.pattern = parameters.getRawParameterValue("pattern");
+    cache.clipMode = parameters.getRawParameterValue("clipMode");
     cache.length = parameters.getRawParameterValue("length");
 
     for (int channel = 0; channel < channelCount; ++channel)
@@ -1854,9 +1857,22 @@ bool FrankensteinAudioProcessor::isTrackAudible(int channel) const
 void FrankensteinAudioProcessor::beginLine(int absoluteLine, int sampleOffset, int blockFrames,
                                            juce::MidiBuffer& outputMidi, double framesPerLine)
 {
-    const auto patternIndex = getCurrentPattern();
+    auto patternIndex = playingPattern.load(std::memory_order_relaxed);
     const auto length = getPatternLength();
     const auto line = ((absoluteLine % length) + length) % length;
+
+    // Quantized clip change: the clip that was playing has just finished (this is line 1 of the
+    // next pass), so the selected clip takes over here.
+    if (line == 0 && parameterPointers.clipMode->load() > 0.5f)
+    {
+        const auto selected = getCurrentPattern();
+        if (selected != patternIndex)
+        {
+            patternIndex = selected;
+            playingPattern.store(selected, std::memory_order_relaxed);
+            lastPattern = selected;
+        }
+    }
     const auto framesPerTick = framesPerLine / static_cast<double>(ft::kTicksPerLine);
 
     {
@@ -2107,7 +2123,8 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     const auto isRunning = parameterPointers.run->load() > 0.5f;
     const auto master = parameterPointers.master->load();
     const auto tempoParameter = parameterPointers.tempo->load();
-    const auto patternNow = getCurrentPattern();
+    const auto selectedPattern = getCurrentPattern();
+    const auto quantizedClips = parameterPointers.clipMode->load() > 0.5f;
     const auto lengthNow = getPatternLength();
 
     std::array<float, channelCount> trackGains {};
@@ -2116,13 +2133,6 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
         trackGains[static_cast<size_t>(channel)] = isTrackAudible(channel)
             ? parameterPointers.volume[static_cast<size_t>(channel)]->load()
             : 0.0f;
-    }
-
-    if (patternNow != lastPattern || lengthNow != lastPatternLength)
-    {
-        lastAbsoluteLine = -1;
-        lastPattern = patternNow;
-        lastPatternLength = lengthNow;
     }
 
     for (int channel = 0; channel < channelCount; ++channel)
@@ -2147,6 +2157,20 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
                 ppqStart = position->getPpqPosition().orFallback(0.0);
             }
         }
+    }
+
+    // Which clip sounds. Free: the selected one, at once. Quantized: while running, a newly
+    // selected clip is picked up when the clip that plays has finished (see beginLine); while
+    // stopped the playing clip simply follows the selection.
+    if (!running || bpm <= 0.0 || !quantizedClips)
+        playingPattern.store(selectedPattern, std::memory_order_relaxed);
+
+    const auto patternNow = playingPattern.load(std::memory_order_relaxed);
+    if (patternNow != lastPattern || lengthNow != lastPatternLength)
+    {
+        lastAbsoluteLine = -1;
+        lastPattern = patternNow;
+        lastPatternLength = lengthNow;
     }
 
     lastBpm.store(bpm, std::memory_order_relaxed);

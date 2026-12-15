@@ -462,6 +462,21 @@ FxPanel::FxPanel(FrankensteinAudioProcessor& processorToUse) : processor(process
     addAndMakeVisible(monoButton);
     monoButton.onClick = [this] { if (!updating) { current.mono = monoButton.getToggleState(); commit(); } };
 
+    styleFxButton(soloButton, true);
+    soloButton.setTooltip("Solo this track (the same solo switch as in the main window)");
+    addAndMakeVisible(soloButton);
+    soloButton.onClick = [this]
+    {
+        if (updating)
+            return;
+        if (auto* parameter = processor.parameters.getParameter("solo" + juce::String(track + 1)))
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost(soloButton.getToggleState() ? 1.0f : 0.0f);
+            parameter->endChangeGesture();
+        }
+    };
+
     styleFxButton(testToneButton, false);
     testToneButton.setTooltip("Plays a one-second tone on this track's own output only, to check the routing in your DAW");
     testToneButton.onClick = [this] { processor.requestOutputTest(track); };
@@ -687,6 +702,7 @@ void FxPanel::refreshControls()
 
     if (auto* direct = processor.parameters.getRawParameterValue("direct" + juce::String(track + 1)))
         ownOutputButton.setToggleState(direct->load() > 0.5f, juce::dontSendNotification);
+    syncSoloButton();
 
     updating = false;
     refreshLabels();
@@ -749,9 +765,20 @@ void FxPanel::refreshOutputStatus(bool force)
                               juce::dontSendNotification);
 }
 
+void FxPanel::syncSoloButton()
+{
+    if (auto* solo = processor.parameters.getRawParameterValue("solo" + juce::String(track + 1)))
+    {
+        const auto on = solo->load() > 0.5f;
+        if (soloButton.getToggleState() != on)
+            soloButton.setToggleState(on, juce::dontSendNotification);
+    }
+}
+
 void FxPanel::timerCallback()
 {
     refreshOutputStatus(false);
+    syncSoloButton();      // follows the solo switch in the main window
 
     for (int band = 0; band < fx::kCompBands; ++band)
     {
@@ -844,6 +871,8 @@ void FxPanel::resized()
     ownOutputButton.setBounds(top.removeFromLeft(120));
     top.removeFromLeft(8);
     monoButton.setBounds(top.removeFromLeft(88));
+    top.removeFromLeft(8);
+    soloButton.setBounds(top.removeFromLeft(66));
     closeButton.setBounds(top.removeFromRight(84));
 
     // The second row holds the switches of the page that is showing.

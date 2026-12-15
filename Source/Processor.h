@@ -142,6 +142,8 @@ public:
     int getCurrentPattern() const;
     int getPatternLength() const;
     int getPlayingLine() const { return playingLine.load(std::memory_order_relaxed); }
+    int getPlayingPattern() const { return playingPattern.load(std::memory_order_relaxed); }
+    bool isClipChangeQuantized() const { return parameterPointers.clipMode->load() > 0.5f; }
 
     bool loadSample(int channel, const juce::File& file, juce::String& errorMessage);
     bool loadSample(int channel, const juce::File& file, juce::String& errorMessage, bool resetSettings);
@@ -353,6 +355,7 @@ private:
         std::atomic<float>* master = nullptr;
         std::atomic<float>* tempo = nullptr;
         std::atomic<float>* pattern = nullptr;
+        std::atomic<float>* clipMode = nullptr;      // 0 = free, 1 = quantized
         std::atomic<float>* length = nullptr;
         std::array<std::atomic<float>*, channelCount> volume {};
         std::array<std::atomic<float>*, channelCount> mute {};
@@ -389,6 +392,7 @@ private:
     std::array<int, channelCount> scopeHead {};
     std::array<std::atomic<int>, channelCount> scopePublished {};
     std::atomic<int> playingLine { -1 };
+    std::atomic<int> playingPattern { 0 };       // the clip that is sounding (differs from the selected one while a quantized change waits)
 
     std::array<std::atomic<int>, channelCount> playingSlices {};
     std::array<std::atomic<float>, channelCount> playingPositions {};

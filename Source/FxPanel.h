@@ -80,6 +80,8 @@ private:
     juce::TextButton fxPageButton { "SATURATION, ECHO, REVERB" };
     juce::TextButton ownOutputButton { "OWN OUTPUT" };
     juce::TextButton monoButton { "STEREO" };
+    juce::TextButton soloButton { "SOLO" };
+    void syncSoloButton();
     juce::TextButton resetEffectsButton { "RESET EFFECTS" };
     juce::TextButton testToneButton { "TEST TONE" };
     juce::Label outputStatusLabel;

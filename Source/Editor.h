@@ -191,7 +191,8 @@ private:
 };
 
 class FrankensteinAudioProcessorEditor final : public juce::AudioProcessorEditor,
-                                               public juce::FileDragAndDropTarget
+                                               public juce::FileDragAndDropTarget,
+                                               private juce::Timer
 {
 public:
     explicit FrankensteinAudioProcessorEditor(FrankensteinAudioProcessor& processor);
@@ -240,6 +241,8 @@ private:
     void updateTimeControls();
     void applyAlwaysOnTop();
     bool performUndo(bool redo);
+    void timerCallback() override;
+    int shownPlayingClip = -2;
     void captureBaseColours();
 
 public:
@@ -324,6 +327,8 @@ private:
     juce::TextButton updateCommandButton { "UPDATE COMMAND" };
 
     juce::Label copyLabel;
+    juce::Label clipModeLabel;
+    juce::ComboBox clipModeBox;
     juce::ComboBox copyFromBox;
     juce::ComboBox copyToBox;
     juce::TextButton copyPatternButton { "COPY" };
@@ -369,6 +374,7 @@ private:
     std::array<juce::ToggleButton, FrankensteinAudioProcessor::channelCount> trackSolos;
     std::unique_ptr<ComboAttachment> patternAttachment;
     std::unique_ptr<ComboAttachment> lengthAttachment;
+    std::unique_ptr<ComboAttachment> clipModeAttachment;
     std::unique_ptr<ButtonAttachment> runAttachment;
     std::unique_ptr<ButtonAttachment> syncAttachment;
     std::unique_ptr<SliderAttachment> tempoAttachment;

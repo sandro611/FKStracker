@@ -1414,6 +1414,7 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
 
     setupLabel(patternLabel, "PATTERN");
     setupLabel(clipLabel, "CLIP LAUNCHER");
+    setupLabel(clipModeLabel, "CLIP CHANGE");
     setupLabel(lengthLabel, "LINES");
     setupLabel(effectLabel, "COMMAND");
     setupLabel(commandValueXLabel, "VALUE X");
@@ -1485,6 +1486,9 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     patternBox.addItemList(makePatternNames(), 1);
     lengthBox.addItemList(makeLengthNames(), 1);
     styleCombo(patternBox);
+    styleCombo(clipModeBox);
+    clipModeBox.setTooltip("Free: a clip change happens at once. Quantized: it waits until the clip that is playing has finished");
+    addAndMakeVisible(clipModeBox);
     styleCombo(lengthBox);
     addAndMakeVisible(patternBox);
     addAndMakeVisible(lengthBox);
@@ -1687,6 +1691,8 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     redoButton.onClick = [this] { performUndo(true); };
 
     addAndMakeVisible(lineLcd);
+    addAndMakeVisible(clipModeLabel);
+    startTimerHz(10);
 
     trackerViewport.setViewedComponent(&grid, false);
     trackerViewport.setScrollBarsShown(true, false);
@@ -1696,6 +1702,7 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     addAndMakeVisible(waveform);
 
     patternAttachment = std::make_unique<ComboAttachment>(processor.parameters, "pattern", patternBox);
+    clipModeAttachment = std::make_unique<ComboAttachment>(processor.parameters, "clipMode", clipModeBox);
     lengthAttachment = std::make_unique<ComboAttachment>(processor.parameters, "length", lengthBox);
     runAttachment = std::make_unique<ButtonAttachment>(processor.parameters, "run", runButton);
     syncAttachment = std::make_unique<ButtonAttachment>(processor.parameters, "hostSync", hostSyncButton);
@@ -2340,6 +2347,7 @@ void FrankensteinAudioProcessorEditor::remapColours()
 
 FrankensteinAudioProcessorEditor::~FrankensteinAudioProcessorEditor()
 {
+    stopTimer();
     auto& editors = liveEditors();
     editors.erase(std::remove(editors.begin(), editors.end(), this), editors.end());
 
@@ -2563,6 +2571,23 @@ void FrankensteinAudioProcessorEditor::refreshSampleEditLabels()
     gainLabel.setText("GAIN  " + juce::String(settings.gain, 2) + " x", juce::dontSendNotification);
     tuneLabel.setText("TUNE  " + juce::String(settings.tuneSemitones) + " st  " + juce::String(settings.tuneCents) + " c",
                       juce::dontSendNotification);
+}
+
+//  While a quantized clip change waits, the clip that is still sounding is marked with ">".
+void FrankensteinAudioProcessorEditor::timerCallback()
+{
+    const auto selected = juce::jlimit(0, FrankensteinAudioProcessor::patternCount - 1, patternBox.getSelectedId() - 1);
+    const auto playing = processor.getPlayingPattern();
+    const auto marker = playing != selected ? playing : -1;
+    if (marker != shownPlayingClip)
+    {
+        shownPlayingClip = marker;
+        for (int pattern = 0; pattern < FrankensteinAudioProcessor::patternCount; ++pattern)
+        {
+            const auto number = juce::String(pattern + 1).paddedLeft('0', 2);
+            clipButtons[static_cast<size_t>(pattern)].setButtonText(pattern == marker ? "> " + number : number);
+        }
+    }
 }
 
 void FrankensteinAudioProcessorEditor::refreshClipButtons()
@@ -3070,6 +3095,8 @@ void FrankensteinAudioProcessorEditor::resized()
     copyPatternButton.setBounds(left + 272, 357, 132, 26);
     undoButton.setBounds(left + 416, 357, 72, 26);
     redoButton.setBounds(left + 496, 357, 72, 26);
+    clipModeLabel.setBounds(left + 590, 344, 170, 12);
+    clipModeBox.setBounds(left + 590, 358, 170, 24);
 
     editSectionLabel.setBounds(26, 398, getWidth() - 56, 13);
 
