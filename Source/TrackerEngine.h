@@ -39,7 +39,6 @@ enum CommandId
     kStretch,         // 15 S xy  time stretch. 00 off, FF freeze, else 2^(xy/20)
     kStretchWindow,   // 16 W x   stretch window size 0 (46ms) .. 4 (740ms)
     kLevel,           // 17 L xy  note level, FF = full
-    kPitchSlide,      // 18 unused placeholder (the old glide effect was replaced by Extend)
     kNumCommands
 };
 

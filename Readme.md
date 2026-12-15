@@ -1,4 +1,4 @@
-# FrankensteinTracker2
+# FKStracker (Minimodule)
 
 An eight-track, sample-based tracker instrument as an x64 VST3 plugin.
 
@@ -354,3 +354,14 @@ Source/
 ## Licence
 
 MIT.
+
+## Effect keys
+
+Hold a key and turn the wheel over a tracker cell to edit that effect on the cell (the wheel
+button steps to the next value). **1** or **X** Extend, **2** vibrato, **3** arpeggio, **4** roll,
+**5** delay, **6** cut, **7** time stretch, **8** retrigger, **9** reverse, **U** slide up,
+**N** slide down, **T** tremolo, **A** volume slide, **P** pan, **O** sample offset,
+**W** stretch window, **L** note level.
+
+**Extend** changes the slice count for that note only (1, 2, 4, 8, 16 or 32), whatever the
+sampler's slice count is.

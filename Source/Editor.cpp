@@ -24,7 +24,7 @@ std::vector<FrankensteinAudioProcessorEditor*>& liveEditors()
 juce::StringArray makeCommandNames()
 {
     //  Same order as FrankensteinAudioProcessor::Command: the list position IS the command number.
-    return { "---", "B Glide to Next Note", "4 Vibrato", "0 Arpeggio",
+    return { "---", "X Extend (Slice Count)", "4 Vibrato", "0 Arpeggio",
              "E Note Roll", "D Note Delay", "C Note Cut / Off",
              "1 Slide Up", "2 Slide Down", "7 Tremolo", "A Volume Slide",
              "8 Pan", "9 Sample Offset", "R Retrigger", "F Reverse",
@@ -57,11 +57,25 @@ juce::String parameterId(const juce::String& prefix, int index)
 //  over a cell edits that effect's parameters on that cell, one at a time; the wheel button
 //  moves on to the next parameter.
 
+//  Keys 1-9 as before, then one letter for every other effect (the letter is the effect's own
+//  letter in the grid where it is free, otherwise a mnemonic: U = slide up, N = slide dowN).
 int effectCommandForKey(int ch)
 {
+    if (ch >= 'a' && ch <= 'z')
+        ch = ch - 'a' + 'A';
+
     switch (ch)
     {
-        case '1': return FrankensteinAudioProcessor::CmdPitchSlide;
+        case '1':
+        case 'X': return FrankensteinAudioProcessor::CmdExtend;
+        case 'U': return FrankensteinAudioProcessor::CmdSlideUp;
+        case 'N': return FrankensteinAudioProcessor::CmdSlideDown;
+        case 'T': return FrankensteinAudioProcessor::CmdTremolo;
+        case 'A': return FrankensteinAudioProcessor::CmdVolumeSlide;
+        case 'P': return FrankensteinAudioProcessor::CmdPan;
+        case 'O': return FrankensteinAudioProcessor::CmdSampleOffset;
+        case 'W': return FrankensteinAudioProcessor::CmdStretchWindow;
+        case 'L': return FrankensteinAudioProcessor::CmdLevel;
         case '2': return FrankensteinAudioProcessor::CmdVibrato;
         case '3': return FrankensteinAudioProcessor::CmdArpeggio;
         case '4': return FrankensteinAudioProcessor::CmdRoll;
@@ -77,13 +91,14 @@ int effectCommandForKey(int ch)
 //  Which of the effect keys is down right now (0 if none).
 int heldEffectKey()
 {
-    for (int ch = '1'; ch <= '9'; ++ch)
-        if (juce::KeyPress::isKeyCurrentlyDown(ch))
+    static const char keys[] = "123456789XUNTAPOWL";
+    for (const char ch : keys)
+        if (ch != 0 && juce::KeyPress::isKeyCurrentlyDown(ch))
             return ch;
     return 0;
 }
 
-enum class EffectField { X, Y, XY, Extra1, Extra2, Extra3, Extra4 };
+enum class EffectField { X, Y, XY, Extra1, Extra2, Extra3, Extra4, Slices };
 
 struct EffectParam
 {
@@ -97,7 +112,15 @@ const std::vector<EffectParam>& effectParameters(int command)
 {
     using F = EffectField;
     static const std::vector<EffectParam> none;
-    static const std::vector<EffectParam> glide { { "SPEED", F::X, 0, 15, 1 } };
+    //  Extend: 0 = no override, then 1, 2, 4, 8, 16, 32 slices for this note only.
+    static const std::vector<EffectParam> extend { { "SLICE COUNT (0 = OFF)", F::Slices, 0, 6, 1 } };
+    static const std::vector<EffectParam> slide { { "SPEED", F::XY, 0, 255, 2 } };
+    static const std::vector<EffectParam> tremolo { { "SPEED", F::X, 0, 15, 1 }, { "DEPTH", F::Y, 0, 15, 1 } };
+    static const std::vector<EffectParam> volumeSlide { { "UP PER TICK", F::X, 0, 15, 1 }, { "DOWN PER TICK", F::Y, 0, 15, 1 } };
+    static const std::vector<EffectParam> pan { { "PAN (128 = CENTRE)", F::XY, 0, 255, 4 } };
+    static const std::vector<EffectParam> sampleOffset { { "START POSITION (OF 255)", F::XY, 0, 255, 4 } };
+    static const std::vector<EffectParam> stretchWindow { { "WINDOW SIZE (0-4)", F::X, 0, 4, 1 } };
+    static const std::vector<EffectParam> level { { "LEVEL (255 = FULL)", F::XY, 0, 255, 5 } };
     static const std::vector<EffectParam> vibrato { { "SPEED", F::X, 0, 15, 1 }, { "DEPTH", F::Y, 0, 15, 1 } };
     static const std::vector<EffectParam> arpeggio { { "FIRST NOTE (SEMITONES UP)", F::X, 0, 15, 1 }, { "SECOND NOTE (SEMITONES UP)", F::Y, 0, 15, 1 } };
     static const std::vector<EffectParam> roll { { "REPEATS PER LINE", F::X, 1, 15, 1 }, { "LINES", F::Y, 1, 15, 1 },
@@ -112,7 +135,15 @@ const std::vector<EffectParam>& effectParameters(int command)
 
     switch (command)
     {
-        case FrankensteinAudioProcessor::CmdPitchSlide: return glide;
+        case FrankensteinAudioProcessor::CmdExtend:       return extend;
+        case FrankensteinAudioProcessor::CmdSlideUp:
+        case FrankensteinAudioProcessor::CmdSlideDown:    return slide;
+        case FrankensteinAudioProcessor::CmdTremolo:      return tremolo;
+        case FrankensteinAudioProcessor::CmdVolumeSlide:  return volumeSlide;
+        case FrankensteinAudioProcessor::CmdPan:          return pan;
+        case FrankensteinAudioProcessor::CmdSampleOffset: return sampleOffset;
+        case FrankensteinAudioProcessor::CmdStretchWindow:return stretchWindow;
+        case FrankensteinAudioProcessor::CmdLevel:        return level;
         case FrankensteinAudioProcessor::CmdVibrato:    return vibrato;
         case FrankensteinAudioProcessor::CmdArpeggio:   return arpeggio;
         case FrankensteinAudioProcessor::CmdRoll:       return roll;
@@ -125,6 +156,8 @@ const std::vector<EffectParam>& effectParameters(int command)
     }
 }
 
+constexpr int kExtendChoices[6] { 1, 2, 4, 8, 16, 32 };
+
 int readField(const FrankensteinAudioProcessor::CommandCell& c, EffectField field)
 {
     switch (field)
@@ -132,6 +165,15 @@ int readField(const FrankensteinAudioProcessor::CommandCell& c, EffectField fiel
         case EffectField::X:      return c.valueX;
         case EffectField::Y:      return c.valueY;
         case EffectField::XY:     return (juce::jlimit(0, 15, c.valueX) << 4) | juce::jlimit(0, 15, c.valueY);
+        case EffectField::Slices:
+        {
+            const auto count = FrankensteinAudioProcessor::extendSliceCountFromValue((juce::jlimit(0, 15, c.valueX) << 4) | juce::jlimit(0, 15, c.valueY));
+            int index = 0;
+            for (int i = 0; i < 6; ++i)
+                if (kExtendChoices[i] == count)
+                    index = i + 1;
+            return index;
+        }
         case EffectField::Extra1: return c.extra1;
         case EffectField::Extra2: return c.extra2;
         case EffectField::Extra3: return c.extra3;
@@ -146,6 +188,13 @@ void writeField(FrankensteinAudioProcessor::CommandCell& c, EffectField field, i
         case EffectField::X:      c.valueX = value; break;
         case EffectField::Y:      c.valueY = value; break;
         case EffectField::XY:     c.valueX = (value >> 4) & 15; c.valueY = value & 15; break;
+        case EffectField::Slices:
+        {
+            const auto count = value <= 0 ? 0 : kExtendChoices[juce::jlimit(1, 6, value) - 1];
+            c.valueX = (count >> 4) & 15;
+            c.valueY = count & 15;
+            break;
+        }
         case EffectField::Extra1: c.extra1 = value; break;
         case EffectField::Extra2: c.extra2 = value; break;
         case EffectField::Extra3: c.extra3 = value; break;
@@ -155,6 +204,9 @@ void writeField(FrankensteinAudioProcessor::CommandCell& c, EffectField field, i
 
 juce::String describeEffectValue(int command, const EffectParam& param, int value)
 {
+    if (param.field == EffectField::Slices)
+        return value <= 0 ? juce::String("OFF  (the sampler's own slice count)")
+                          : juce::String(kExtendChoices[juce::jlimit(1, 6, value) - 1]) + " slices";
     if (command == FrankensteinAudioProcessor::CmdStretch && param.field == EffectField::XY)
         return value == 0 ? juce::String("OFF")
              : value >= 255 ? juce::String("FREEZE")
@@ -361,6 +413,10 @@ void TrackerGrid::editEffectParameter(const juce::MouseEvent& event, const juce:
         // The effect was not on this cell yet: it starts from nothing.
         cell.command = FrankensteinAudioProcessor::CommandCell();
         cell.command.command = command;
+        if (command == FrankensteinAudioProcessor::CmdLevel)
+            cell.command.valueX = cell.command.valueY = 15;          // full level
+        else if (command == FrankensteinAudioProcessor::CmdPan)
+            cell.command.valueX = 8;                                 // centre
     }
 
     const auto& param = params[static_cast<size_t>(effectParamIndex)];
@@ -1229,13 +1285,14 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     };
     addAndMakeVisible(themeBox);
 
-    brandLabel.setText("FRANKENSTEIN TRACKER", juce::dontSendNotification);
+    brandLabel.setText("FKStracker", juce::dontSendNotification);
     brandLabel.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
     brandLabel.setColour(juce::Label::textColourId, textColour);
     addAndMakeVisible(brandLabel);
-    subtitleLabel.setText("SAMPLE TRACKER  ·  8 TRACKS  ·  ONE COMMAND COLUMN PER LINE", juce::dontSendNotification);
+    subtitleLabel.setText("Minimodule", juce::dontSendNotification);
     subtitleLabel.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
     subtitleLabel.setColour(juce::Label::textColourId, dimText);
+    subtitleLabel.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(subtitleLabel);
 
     auto setupLabel = [this](juce::Label& label, const juce::String& value)
@@ -1299,7 +1356,7 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     fitAutoButton.setColour(juce::TextButton::buttonColourId, panelRaised);
     fitAutoButton.setColour(juce::TextButton::textColourOffId, textColour);
     addAndMakeVisible(fitAutoButton);
-    setupLabel(hotkeyLabel, "KEYS   1-9 quick effects (1 glide 2 vibrato 3 arp 4 roll 5 delay 6 cut 7 stretch 8 retrigger 9 reverse)   Enter write   Del delete note   Ctrl+C / Ctrl+V copy / paste   Wheel scroll   Ctrl+Wheel slice");
+    setupLabel(hotkeyLabel, "KEYS   quick effects: 1 or X extend, 2 vibrato, 3 arp, 4 roll, 5 delay, 6 cut, 7 stretch, 8 retrigger, 9 reverse, U slide up, N slide down, T tremolo, A volume slide, P pan, O offset, W window, L level (hold the key + wheel over a cell, wheel button = next value)   Enter write   Del delete note   Ctrl+C / Ctrl+V copy / paste   Wheel scroll   Ctrl+Wheel slice");
     defaultFooter = "CLICK: highlight line    DOUBLE CLICK: write / clear note    WHEEL: scroll    SHIFT + WHEEL: transpose    CTRL + WHEEL: slice    "
                     "HOLD 1-9 + WHEEL: edit effect    + WHEEL BUTTON: next parameter    RIGHT CLICK: clear cell";
     setupLabel(footerLabel, defaultFooter);
@@ -1542,7 +1599,7 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
         juce::String labelY = "VALUE Y";
         switch (command)
         {
-            case FrankensteinAudioProcessor::CmdPitchSlide:  labelX = "SPEED";       labelY = "(unused)";    break;
+            case FrankensteinAudioProcessor::CmdExtend:      labelX = "SLICES HI";   labelY = "SLICES LO";   break;
             case FrankensteinAudioProcessor::CmdVibrato:     labelX = "SPEED";       labelY = "DEPTH";       break;
             case FrankensteinAudioProcessor::CmdArpeggio:    labelX = "+ SEMITONES"; labelY = "+ SEMITONES"; break;
             case FrankensteinAudioProcessor::CmdRoll:        labelX = "REPEATS/ROW"; labelY = "ROWS";        break;
@@ -1561,6 +1618,15 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
             case FrankensteinAudioProcessor::CmdLevel:       labelX = "LEVEL HI";    labelY = "LEVEL LO";    break;
             default: break;
         }
+        // Extend: say how many slices the two values come to.
+        if (command == FrankensteinAudioProcessor::CmdExtend)
+        {
+            const auto count = FrankensteinAudioProcessor::extendSliceCountFromValue((static_cast<int>(commandValueX.getValue()) << 4)
+                                                                                    | static_cast<int>(commandValueY.getValue()));
+            labelX = count == 0 ? juce::String("EXTEND OFF") : "EXTEND " + juce::String(count) + " SLICES";
+            labelY = "(08 = 8, 10 = 16, 20 = 32)";
+        }
+
         // The stretch amount is a number, so say what it comes to.
         if (command == FrankensteinAudioProcessor::CmdStretch)
         {
@@ -2689,11 +2755,12 @@ bool FrankensteinAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
             return grid.pasteToSelectedCell();
     }
 
-    //  1-9 pick a command and write it to the line; the rest are in the list,
-    //  reachable with the up and down arrows.
-    if (character >= '1' && character <= '9')
+    //  1-9 and the effect letters pick a command and write it to the line; hold the key and
+    //  turn the wheel over a cell to edit it. The list is also reachable with the arrows.
+    const auto plainKey = !key.getModifiers().isCtrlDown() && !key.getModifiers().isCommandDown() && !key.getModifiers().isAltDown();
+    if (plainKey && ((character >= '1' && character <= '9') || juce::CharacterFunctions::isLetter(character)))
     {
-        const auto command = effectCommandForKey(character);
+        const auto command = effectCommandForKey(static_cast<int>(character));
         if (command < 0)
             return false;
 
@@ -2790,8 +2857,8 @@ void FrankensteinAudioProcessorEditor::resized()
     minimiseButton.setBounds(getWidth() - 46, 10, 32, 24);
     pinButton.setBounds(getWidth() - 126, 10, 74, 24);
 
-    brandLabel.setBounds(34, 14, 340, 26);
-    subtitleLabel.setBounds(36, 36, 460, 15);
+    brandLabel.setBounds(34, 12, 160, 28);
+    subtitleLabel.setBounds(34, 38, 138, 14);
 
     runButton.setBounds(left, 74, 70, 30);
     hostSyncButton.setBounds(100, 74, 100, 30);

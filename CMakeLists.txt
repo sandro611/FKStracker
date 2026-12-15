@@ -33,7 +33,7 @@ juce_add_plugin(FrankensteinTracker2
     PLUGIN_MANUFACTURER_CODE  Oaud
     PLUGIN_CODE               Ft2a
     FORMATS                   VST3
-    PRODUCT_NAME              "FrankensteinTracker2"
+    PRODUCT_NAME              "FKStracker"
 )
 
 juce_generate_juce_header(FrankensteinTracker2)

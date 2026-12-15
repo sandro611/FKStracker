@@ -1,40 +1,42 @@
-name: Build FrankensteinTracker2 Windows VST3
+name: Build FKStracker Windows VST3
 
-# Windows runners use up your free minutes twice as fast as Linux ones (one real minute
-# counts as two), so this only builds when it is worth it:
-#   - when you push changes to the source, the build files or this workflow on main
-#   - when you start it yourself: Actions tab -> this workflow -> "Run workflow"
-# Pull requests do not build, and a newer push cancels a build that is still running.
 on:
   push:
     branches: [main]
-    paths:
-      - "Source/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/build-windows.yml"
+  pull_request:
   workflow_dispatch:
-
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: windows-latest
-    timeout-minutes: 45
+    #  Pinned on purpose: windows-latest no longer installs Visual Studio 2022,
+    #  and this project is built against it locally. Pinning keeps CI and the
+    #  desktop on the same compiler.
+    runs-on: windows-2022
 
     steps:
       - uses: actions/checkout@v4
+
+      #  JUCE is fetched and compiled at configure time. Without this cache every
+      #  push rebuilds all of it from scratch.
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
 
       - name: Configure
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release
 
+      #  Globbed rather than naming the folder, which follows the target name.
+      #  That is what broke the last run: it looked for FrankensteinTracker.vst3
+      #  in a FrankensteinTracker_artefacts folder, but the target is now
+      #  FrankensteinTracker2, so nothing matched.
       - name: Upload VST3
         uses: actions/upload-artifact@v4
         with:
-          name: FrankensteinTracker2-VST3
-          path: build/FrankensteinTracker2_artefacts/Release/VST3/FrankensteinTracker2.vst3
-          retention-days: 7
+          name: FKStracker-VST3
+          path: build/**/*.vst3
+          if-no-files-found: error
