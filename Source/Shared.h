@@ -2,6 +2,8 @@
 
 #include <JuceHeader.h>
 #include <array>
+#include <cmath>
+#include <functional>
 
 //  ---- Colours ------------------------------------------------------------------------
 //
@@ -132,3 +134,121 @@ inline juce::String formatSeconds(int frames, double sampleRate)
         return juce::String(frames) + " fr";
     return juce::String(static_cast<double>(frames) / sampleRate, 3) + " s";
 }
+
+//  Slider with middle-click + wheel control:
+//  Hover over any slider, click the wheel (or hold it) and turn.
+//  Moving off the slider or middle-clicking again disarms wheel control.
+class WheelSlider final : public juce::Slider
+{
+public:
+    WheelSlider()
+    {
+        setScrollWheelEnabled(false);
+    }
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        if (event.mods.isMiddleButtonDown())
+        {
+            if (!isEnabled())
+                return;
+            middleHeld = true;
+            movedWhileHeld = false;
+            wheelArmed = !wheelArmed;
+            repaint();
+            return;
+        }
+        juce::Slider::mouseDown(event);
+    }
+
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        if (middleHeld)
+        {
+            middleHeld = false;
+            if (movedWhileHeld)
+            {
+                wheelArmed = false;
+                repaint();
+            }
+            return;
+        }
+        juce::Slider::mouseUp(event);
+    }
+
+    void mouseExit(const juce::MouseEvent& event) override
+    {
+        if (wheelArmed && !middleHeld)
+        {
+            wheelArmed = false;
+            repaint();
+        }
+        juce::Slider::mouseExit(event);
+    }
+
+    void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override
+    {
+        if (!isEnabled())
+            return;
+
+        if (wheelArmed || event.mods.isMiddleButtonDown())
+        {
+            if (middleHeld)
+                movedWhileHeld = true;
+
+            const double delta = std::abs(wheel.deltaY) >= std::abs(wheel.deltaX) ? wheel.deltaY : wheel.deltaX;
+            if (std::abs(delta) < 1.0e-6)
+                return;
+
+            const double dir = delta > 0.0 ? 1.0 : -1.0;
+            const double minV = getMinimum();
+            const double maxV = getMaximum();
+            const double span = maxV - minV;
+            const double step = getInterval();
+
+            double nextVal = getValue();
+            if (step >= 1.0 && span <= 256.0)
+            {
+                const double mult = (event.mods.isShiftDown() || span <= 32.0) ? 1.0 : 4.0;
+                nextVal = juce::jlimit(minV, maxV, nextVal + dir * step * mult);
+            }
+            else
+            {
+                const double notch = event.mods.isShiftDown() ? 0.005 : 0.025;
+                const double prop = juce::jlimit(0.0, 1.0, valueToProportionOfLength(nextVal) + dir * notch);
+                nextVal = proportionOfLengthToValue(prop);
+                if (step > 0.0)
+                    nextVal = snapValue(nextVal, juce::Slider::notDragging);
+                nextVal = juce::jlimit(minV, maxV, nextVal);
+            }
+
+            if (onWheelGestureStart)
+                onWheelGestureStart();
+            setValue(nextVal, juce::sendNotificationSync);
+            if (onWheelGestureEnd)
+                onWheelGestureEnd();
+            return;
+        }
+
+        if (auto* parent = getParentComponent())
+            parent->mouseWheelMove(event.getEventRelativeTo(parent), wheel);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        juce::Slider::paint(g);
+        if (wheelArmed)
+        {
+            g.setColour(accent);
+            g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 2.5f, 1.5f);
+        }
+    }
+
+    std::function<void()> onWheelGestureStart;
+    std::function<void()> onWheelGestureEnd;
+
+private:
+    bool wheelArmed = false;
+    bool middleHeld = false;
+    bool movedWhileHeld = false;
+};

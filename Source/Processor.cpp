@@ -1,10 +1,11 @@
+```cpp
 #include "Processor.h"
 #include "Editor.h"
 
 static_assert(FrankensteinAudioProcessor::maxSlices + 1 == ft::kMaxSlicePoints && FrankensteinAudioProcessor::ticksPerLine == ft::kTicksPerLine,
               "Slice and tick constants must match TrackerEngine.h");
 #define FT_SAME(a, b) (static_cast<int>(FrankensteinAudioProcessor::a) == static_cast<int>(ft::b))
-static_assert(FT_SAME(CmdPitchSlide, kPitchSlide) && FT_SAME(CmdVibrato, kVibrato) && FT_SAME(CmdArpeggio, kArpeggio)
+static_assert(FT_SAME(CmdExtend, kExtend) && FT_SAME(CmdVibrato, kVibrato) && FT_SAME(CmdArpeggio, kArpeggio)
               && FT_SAME(CmdRoll, kRoll) && FT_SAME(CmdDelay, kDelay) && FT_SAME(CmdCut, kCut)
               && FT_SAME(CmdSlideUp, kSlideUp) && FT_SAME(CmdSlideDown, kSlideDown) && FT_SAME(CmdTremolo, kTremolo)
               && FT_SAME(CmdVolumeSlide, kVolumeSlide) && FT_SAME(CmdPan, kPan) && FT_SAME(CmdSampleOffset, kSampleOffset)
@@ -12,6 +13,7 @@ static_assert(FT_SAME(CmdPitchSlide, kPitchSlide) && FT_SAME(CmdVibrato, kVibrat
               && FT_SAME(CmdStretchWindow, kStretchWindow) && FT_SAME(CmdLevel, kLevel) && FT_SAME(numCommands, kNumCommands),
               "Command numbers in Processor.h and TrackerEngine.h must agree");
 #undef FT_SAME
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -26,6 +28,11 @@ struct FrankensteinAudioProcessor::Sample
 
 namespace
 {
+constexpr double linesPerQuarter = 4.0;
+constexpr int kSliceChoices[6] { 1, 2, 4, 8, 16, 32 };
+
+thread_local bool gPushingParameters = false;
+
 juce::StringArray makePatternNames()
 {
     juce::StringArray names;
@@ -39,18 +46,60 @@ juce::StringArray makeLengthNames()
     return { "16 lines", "32 lines", "64 lines", "128 lines" };
 }
 
+juce::StringArray makeTimeModeNames()
+{
+    return { "Original speed", "Keep tempo", "Fit to lines" };
+}
+
+juce::StringArray makeSliceChoiceNames()
+{
+    return { "1", "2", "4", "8", "16", "32" };
+}
+
 juce::String parameterId(const juce::String& prefix, int index)
 {
     return prefix + juce::String(index + 1);
 }
 
-constexpr double linesPerQuarter = 4.0;
+juce::String trkParamId(int channel, const juce::String& suffix)
+{
+    return "trk" + juce::String(channel + 1) + "_" + suffix;
 }
 
-//  The main stereo output carries the mix. Each track also has an output of its own
-//  ("Track 1" to "Track 8") that the host can route to a mixer channel. They are declared
-//  as switched on from the start: in VST3 extra buses are off unless the plugin asks for
-//  them to be on, and some hosts then never offer them.
+int sliceCountToChoiceIndex(int sliceCount)
+{
+    int bestIndex = 0;
+    int bestDiff = std::abs(kSliceChoices[0] - sliceCount);
+    for (int i = 1; i < 6; ++i)
+    {
+        const int diff = std::abs(kSliceChoices[i] - sliceCount);
+        if (diff < bestDiff)
+        {
+            bestDiff = diff;
+            bestIndex = i;
+        }
+    }
+    return bestIndex;
+}
+
+void setParamPlain(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, float plainValue)
+{
+    if (auto* p = apvts.getParameter(paramId))
+    {
+        const float norm = p->convertTo0to1(plainValue);
+        if (std::fabs(p->getValue() - norm) > 1.0e-5f)
+            p->setValueNotifyingHost(norm);
+    }
+}
+
+juce::NormalisableRange<float> skewedRange(float minV, float maxV, float interval, float midPoint)
+{
+    juce::NormalisableRange<float> range(minV, maxV, interval);
+    range.setSkewForCentre(midPoint);
+    return range;
+}
+}
+
 juce::AudioProcessor::BusesProperties FrankensteinAudioProcessor::makeBusesProperties()
 {
     auto buses = BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true);
@@ -64,6 +113,7 @@ FrankensteinAudioProcessor::FrankensteinAudioProcessor()
       parameters(*this, nullptr, "FRANKENSTEIN", createParameterLayout())
 {
     cacheParameterPointers();
+    registerParameterListeners();
     activeMidiNotes.fill(-1);
     for (int channel = 0; channel < channelCount; ++channel)
     {
@@ -71,18 +121,21 @@ FrankensteinAudioProcessor::FrankensteinAudioProcessor()
         sliceCounts[static_cast<size_t>(channel)].store(16, std::memory_order_relaxed);
         sampleMissing[static_cast<size_t>(channel)].store(false, std::memory_order_relaxed);
         expectedSampleNames[static_cast<size_t>(channel)].clear();
+        fxParamDirty[static_cast<size_t>(channel)].store(true, std::memory_order_relaxed);
     }
     for (auto& settings : sampleSettings)
         buildEqualSlicePoints(settings, 16);
     initialiseEmptyPatterns();
 
-    // The library folder is remembered across sessions and projects, so it is
-    // read back at construction rather than stored in any project state.
     restoreLibraryFolder();
     restorePatternFolder();
 }
 
-FrankensteinAudioProcessor::~FrankensteinAudioProcessor() = default;
+FrankensteinAudioProcessor::~FrankensteinAudioProcessor()
+{
+    for (const auto& id : registeredTrackParamIds)
+        parameters.removeParameterListener(id, this);
+}
 
 void FrankensteinAudioProcessor::ensureFormatsRegistered()
 {
@@ -106,47 +159,139 @@ juce::AudioProcessorValueTreeState::ParameterLayout FrankensteinAudioProcessor::
     layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { "run", 1 }, "Run", false));
     layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { "hostSync", 1 }, "Host sync", true));
 
+    const std::array<float, fx::kEqBands> eqDefaults { 60.0f, 150.0f, 350.0f, 800.0f, 1800.0f, 4000.0f, 8000.0f, 12000.0f };
+    const std::array<float, fx::kCrossovers> xoverDefaults { 120.0f, 1000.0f, 6000.0f };
+
     for (int channel = 0; channel < channelCount; ++channel)
     {
+        const String tName = "Track " + String(channel + 1);
+
         layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { parameterId("volume", channel), 1 },
-                                                               "Track " + String(channel + 1) + " level",
+                                                               tName + " level",
                                                                NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.85f));
         layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { parameterId("mute", channel), 1 },
-                                                              "Track " + String(channel + 1) + " mute", false));
+                                                              tName + " mute", false));
         layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { parameterId("direct", channel), 1 },
-                                                              "Track " + String(channel + 1) + " own output only", false));
+                                                              tName + " own output only", false));
         layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { parameterId("solo", channel), 1 },
-                                                              "Track " + String(channel + 1) + " solo", false));
+                                                              tName + " solo", false));
+
+        // Sample parameters
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "trimStart"), 1 },
+                                                               tName + " Trim Start", NormalisableRange<float>(0.0f, 1.0f, 0.0001f), 0.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "trimEnd"), 1 },
+                                                               tName + " Trim End", NormalisableRange<float>(0.0f, 1.0f, 0.0001f), 1.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "fadeIn"), 1 },
+                                                               tName + " Fade In", NormalisableRange<float>(0.0f, 1.0f, 0.0001f), 0.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "fadeOut"), 1 },
+                                                               tName + " Fade Out", NormalisableRange<float>(0.0f, 1.0f, 0.0001f), 0.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "gain"), 1 },
+                                                               tName + " Sample Gain", NormalisableRange<float>(0.0f, 4.0f, 0.01f), 1.0f));
+        layout.push_back(std::make_unique<AudioParameterInt>(ParameterID { trkParamId(channel, "tuneSemi"), 1 },
+                                                             tName + " Tune Semitones", -24, 24, 0));
+        layout.push_back(std::make_unique<AudioParameterInt>(ParameterID { trkParamId(channel, "tuneCents"), 1 },
+                                                             tName + " Tune Cents", -100, 100, 0));
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "loop"), 1 },
+                                                              tName + " Loop Slice", true));
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "reverse"), 1 },
+                                                              tName + " Reverse Sample", false));
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "normalize"), 1 },
+                                                              tName + " Normalize Sample", false));
+        layout.push_back(std::make_unique<AudioParameterChoice>(ParameterID { trkParamId(channel, "timeMode"), 1 },
+                                                                tName + " Time Mode", makeTimeModeNames(), 0));
+        layout.push_back(std::make_unique<AudioParameterInt>(ParameterID { trkParamId(channel, "fitLines"), 1 },
+                                                             tName + " Fit Lines", 0, 256, 0));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "sampleBpm"), 1 },
+                                                               tName + " Sample BPM", NormalisableRange<float>(0.0f, 300.0f, 0.1f), 0.0f));
+        layout.push_back(std::make_unique<AudioParameterChoice>(ParameterID { trkParamId(channel, "slices"), 1 },
+                                                                tName + " Slice Count", makeSliceChoiceNames(), 4));
+
+        // HPF / LPF filters
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "hpfOn"), 1 },
+                                                              tName + " HPF On", false));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "hpfFreq"), 1 },
+                                                               tName + " HPF Freq", skewedRange(fx::kMinFreq, fx::kMaxFreq, 1.0f, 1000.0f), 80.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "hpfQ"), 1 },
+                                                               tName + " HPF Q", skewedRange(0.3f, 10.0f, 0.01f, 1.0f), 0.707f));
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "lpfOn"), 1 },
+                                                              tName + " LPF On", false));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "lpfFreq"), 1 },
+                                                               tName + " LPF Freq", skewedRange(fx::kMinFreq, fx::kMaxFreq, 1.0f, 1000.0f), 12000.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "lpfQ"), 1 },
+                                                               tName + " LPF Q", skewedRange(0.3f, 10.0f, 0.01f, 1.0f), 0.707f));
+
+        // 8-band EQ
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "eqOn"), 1 },
+                                                              tName + " EQ On", true));
+        for (int b = 0; b < fx::kEqBands; ++b)
+        {
+            const String bPrefix = "eq" + String(b + 1);
+            const String bName = tName + " EQ" + String(b + 1);
+            const float defaultQ = (b == 0 || b == fx::kEqBands - 1) ? 0.707f : 1.0f;
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_freq"), 1 },
+                                                                   bName + " Freq", skewedRange(fx::kMinFreq, fx::kMaxFreq, 1.0f, 1000.0f), eqDefaults[static_cast<size_t>(b)]));
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_gain"), 1 },
+                                                                   bName + " Gain", NormalisableRange<float>(-fx::kMaxEqGain, fx::kMaxEqGain, 0.1f), 0.0f));
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_q"), 1 },
+                                                                   bName + " Q", skewedRange(0.2f, 10.0f, 0.01f, 1.0f), defaultQ));
+        }
+
+        // Multiband Compressor
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "compOn"), 1 },
+                                                              tName + " Comp On", false));
+        for (int c = 0; c < fx::kCrossovers; ++c)
+        {
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "xover" + String(c + 1)), 1 },
+                                                                   tName + " Crossover " + String(c + 1),
+                                                                   skewedRange(40.0f, 18000.0f, 1.0f, 1000.0f),
+                                                                   xoverDefaults[static_cast<size_t>(c)]));
+        }
+        for (int b = 0; b < fx::kCompBands; ++b)
+        {
+            const String bPrefix = "comp" + String(b + 1);
+            const String bName = tName + " Comp B" + String(b + 1);
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_thresh"), 1 },
+                                                                   bName + " Thresh", NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -20.0f));
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_ratio"), 1 },
+                                                                   bName + " Ratio", skewedRange(1.0f, 20.0f, 0.1f, 4.0f), 2.0f));
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_attack"), 1 },
+                                                                   bName + " Attack", skewedRange(0.5f, 300.0f, 0.1f, 20.0f), 10.0f));
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_release"), 1 },
+                                                                   bName + " Release", skewedRange(5.0f, 2000.0f, 1.0f, 200.0f), 120.0f));
+            layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, bPrefix + "_makeup"), 1 },
+                                                                   bName + " Makeup", NormalisableRange<float>(-12.0f, 24.0f, 0.1f), 0.0f));
+            layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, bPrefix + "_bypass"), 1 },
+                                                                  bName + " Bypass", false));
+        }
+
+        // Saturation
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "satOn"), 1 }, tName + " Sat On", false));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "satDrive"), 1 }, tName + " Sat Drive", NormalisableRange<float>(0.0f, 36.0f, 0.1f), 6.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "satWarmth"), 1 }, tName + " Sat Warmth", NormalisableRange<float>(0.0f, 100.0f, 1.0f), 0.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "satTone"), 1 }, tName + " Sat Tone", skewedRange(500.0f, 20000.0f, 1.0f, 4000.0f), 12000.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "satMix"), 1 }, tName + " Sat Mix", NormalisableRange<float>(0.0f, 100.0f, 1.0f), 100.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "satOutput"), 1 }, tName + " Sat Output", NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f));
+
+        // Echo
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "echoOn"), 1 }, tName + " Echo On", false));
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "echoSync"), 1 }, tName + " Echo Sync", true));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "echoTime"), 1 }, tName + " Echo Time", skewedRange(5.0f, 2000.0f, 1.0f, 300.0f), 350.0f));
+        layout.push_back(std::make_unique<AudioParameterInt>(ParameterID { trkParamId(channel, "echoLines"), 1 }, tName + " Echo Lines", 1, 16, 3));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "echoFeedback"), 1 }, tName + " Echo Feedback", NormalisableRange<float>(0.0f, 95.0f, 1.0f), 40.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "echoTone"), 1 }, tName + " Echo Tone", skewedRange(500.0f, 20000.0f, 1.0f, 4000.0f), 6000.0f));
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "echoPingPong"), 1 }, tName + " Echo Ping-Pong", true));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "echoMix"), 1 }, tName + " Echo Mix", NormalisableRange<float>(0.0f, 100.0f, 1.0f), 30.0f));
+
+        // Reverb
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "reverbOn"), 1 }, tName + " Reverb On", false));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "reverbSize"), 1 }, tName + " Reverb Size", NormalisableRange<float>(0.0f, 100.0f, 1.0f), 50.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "reverbDamping"), 1 }, tName + " Reverb Damping", NormalisableRange<float>(0.0f, 100.0f, 1.0f), 50.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "reverbPreDelay"), 1 }, tName + " Reverb Pre-Delay", NormalisableRange<float>(0.0f, 150.0f, 1.0f), 10.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "reverbWidth"), 1 }, tName + " Reverb Width", NormalisableRange<float>(0.0f, 100.0f, 1.0f), 100.0f));
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "reverbMix"), 1 }, tName + " Reverb Mix", NormalisableRange<float>(0.0f, 100.0f, 1.0f), 25.0f));
     }
 
     return { layout.begin(), layout.end() };
-}
-
-//  Picks up changed EQ / compressor settings on the audio thread. If the editor happens to be
-//  writing them at that instant it simply tries again on the next block.
-bool FrankensteinAudioProcessor::isTrackOutputActive(int channel) const
-{
-    const auto* bus = getBus(false, 1 + juce::jlimit(0, channelCount - 1, channel));
-    return bus != nullptr && bus->isEnabled() && bus->getNumberOfChannels() > 0;
-}
-
-void FrankensteinAudioProcessor::syncTrackFx(int channel)
-{
-    const auto index = static_cast<size_t>(channel);
-    if (!fxLock.tryEnter())
-        return;
-
-    const auto changed = fxVersion[index] != fxLocalVersion[index];
-    fx::TrackFxSettings copy;
-    if (changed)
-    {
-        copy = fxShared[index];
-        fxLocalVersion[index] = fxVersion[index];
-    }
-    fxLock.exit();
-
-    if (changed)
-        fxUnits[index].configure(copy);
 }
 
 void FrankensteinAudioProcessor::cacheParameterPointers()
@@ -166,14 +311,461 @@ void FrankensteinAudioProcessor::cacheParameterPointers()
         cache.mute[index] = parameters.getRawParameterValue(parameterId("mute", channel));
         cache.solo[index] = parameters.getRawParameterValue(parameterId("solo", channel));
         cache.direct[index] = parameters.getRawParameterValue(parameterId("direct", channel));
+
+        auto& sp = cache.sample[index];
+        sp.trimStart = parameters.getRawParameterValue(trkParamId(channel, "trimStart"));
+        sp.trimEnd = parameters.getRawParameterValue(trkParamId(channel, "trimEnd"));
+        sp.fadeIn = parameters.getRawParameterValue(trkParamId(channel, "fadeIn"));
+        sp.fadeOut = parameters.getRawParameterValue(trkParamId(channel, "fadeOut"));
+        sp.gain = parameters.getRawParameterValue(trkParamId(channel, "gain"));
+        sp.tuneSemi = parameters.getRawParameterValue(trkParamId(channel, "tuneSemi"));
+        sp.tuneCents = parameters.getRawParameterValue(trkParamId(channel, "tuneCents"));
+        sp.loop = parameters.getRawParameterValue(trkParamId(channel, "loop"));
+        sp.reverse = parameters.getRawParameterValue(trkParamId(channel, "reverse"));
+        sp.normalize = parameters.getRawParameterValue(trkParamId(channel, "normalize"));
+        sp.timeMode = parameters.getRawParameterValue(trkParamId(channel, "timeMode"));
+        sp.fitLines = parameters.getRawParameterValue(trkParamId(channel, "fitLines"));
+        sp.sampleBpm = parameters.getRawParameterValue(trkParamId(channel, "sampleBpm"));
+        sp.slices = parameters.getRawParameterValue(trkParamId(channel, "slices"));
+
+        auto& fp = cache.fx[index];
+        fp.hpfOn = parameters.getRawParameterValue(trkParamId(channel, "hpfOn"));
+        fp.hpfFreq = parameters.getRawParameterValue(trkParamId(channel, "hpfFreq"));
+        fp.hpfQ = parameters.getRawParameterValue(trkParamId(channel, "hpfQ"));
+        fp.lpfOn = parameters.getRawParameterValue(trkParamId(channel, "lpfOn"));
+        fp.lpfFreq = parameters.getRawParameterValue(trkParamId(channel, "lpfFreq"));
+        fp.lpfQ = parameters.getRawParameterValue(trkParamId(channel, "lpfQ"));
+
+        fp.eqOn = parameters.getRawParameterValue(trkParamId(channel, "eqOn"));
+        for (int b = 0; b < fx::kEqBands; ++b)
+        {
+            const auto bi = static_cast<size_t>(b);
+            const juce::String p = "eq" + juce::String(b + 1);
+            fp.eqFreq[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_freq"));
+            fp.eqGain[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_gain"));
+            fp.eqQ[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_q"));
+        }
+
+        fp.compOn = parameters.getRawParameterValue(trkParamId(channel, "compOn"));
+        for (int c = 0; c < fx::kCrossovers; ++c)
+            fp.xover[static_cast<size_t>(c)] = parameters.getRawParameterValue(trkParamId(channel, "xover" + juce::String(c + 1)));
+
+        for (int b = 0; b < fx::kCompBands; ++b)
+        {
+            const auto bi = static_cast<size_t>(b);
+            const juce::String p = "comp" + juce::String(b + 1);
+            fp.compThresh[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_thresh"));
+            fp.compRatio[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_ratio"));
+            fp.compAttack[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_attack"));
+            fp.compRelease[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_release"));
+            fp.compMakeup[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_makeup"));
+            fp.compBypass[bi] = parameters.getRawParameterValue(trkParamId(channel, p + "_bypass"));
+        }
+
+        fp.satOn = parameters.getRawParameterValue(trkParamId(channel, "satOn"));
+        fp.satDrive = parameters.getRawParameterValue(trkParamId(channel, "satDrive"));
+        fp.satWarmth = parameters.getRawParameterValue(trkParamId(channel, "satWarmth"));
+        fp.satTone = parameters.getRawParameterValue(trkParamId(channel, "satTone"));
+        fp.satMix = parameters.getRawParameterValue(trkParamId(channel, "satMix"));
+        fp.satOutput = parameters.getRawParameterValue(trkParamId(channel, "satOutput"));
+
+        fp.echoOn = parameters.getRawParameterValue(trkParamId(channel, "echoOn"));
+        fp.echoSync = parameters.getRawParameterValue(trkParamId(channel, "echoSync"));
+        fp.echoTime = parameters.getRawParameterValue(trkParamId(channel, "echoTime"));
+        fp.echoLines = parameters.getRawParameterValue(trkParamId(channel, "echoLines"));
+        fp.echoFeedback = parameters.getRawParameterValue(trkParamId(channel, "echoFeedback"));
+        fp.echoTone = parameters.getRawParameterValue(trkParamId(channel, "echoTone"));
+        fp.echoPingPong = parameters.getRawParameterValue(trkParamId(channel, "echoPingPong"));
+        fp.echoMix = parameters.getRawParameterValue(trkParamId(channel, "echoMix"));
+
+        fp.reverbOn = parameters.getRawParameterValue(trkParamId(channel, "reverbOn"));
+        fp.reverbSize = parameters.getRawParameterValue(trkParamId(channel, "reverbSize"));
+        fp.reverbDamping = parameters.getRawParameterValue(trkParamId(channel, "reverbDamping"));
+        fp.reverbPreDelay = parameters.getRawParameterValue(trkParamId(channel, "reverbPreDelay"));
+        fp.reverbWidth = parameters.getRawParameterValue(trkParamId(channel, "reverbWidth"));
+        fp.reverbMix = parameters.getRawParameterValue(trkParamId(channel, "reverbMix"));
     }
+}
+
+void FrankensteinAudioProcessor::registerParameterListeners()
+{
+    const auto add = [this](const juce::String& id)
+    {
+        registeredTrackParamIds.add(id);
+        parameters.addParameterListener(id, this);
+    };
+
+    for (int channel = 0; channel < channelCount; ++channel)
+    {
+        for (const auto* s : { "trimStart", "trimEnd", "fadeIn", "fadeOut", "gain", "tuneSemi", "tuneCents",
+                               "loop", "reverse", "normalize", "timeMode", "fitLines", "sampleBpm", "slices" })
+            add(trkParamId(channel, s));
+
+        for (const auto* s : { "hpfOn", "hpfFreq", "hpfQ", "lpfOn", "lpfFreq", "lpfQ", "eqOn", "compOn",
+                               "xover1", "xover2", "xover3",
+                               "satOn", "satDrive", "satWarmth", "satTone", "satMix", "satOutput",
+                               "echoOn", "echoSync", "echoTime", "echoLines", "echoFeedback", "echoTone", "echoPingPong", "echoMix",
+                               "reverbOn", "reverbSize", "reverbDamping", "reverbPreDelay", "reverbWidth", "reverbMix" })
+            add(trkParamId(channel, s));
+
+        for (int b = 0; b < fx::kEqBands; ++b)
+        {
+            const juce::String p = "eq" + juce::String(b + 1);
+            add(trkParamId(channel, p + "_freq"));
+            add(trkParamId(channel, p + "_gain"));
+            add(trkParamId(channel, p + "_q"));
+        }
+
+        for (int b = 0; b < fx::kCompBands; ++b)
+        {
+            const juce::String p = "comp" + juce::String(b + 1);
+            add(trkParamId(channel, p + "_thresh"));
+            add(trkParamId(channel, p + "_ratio"));
+            add(trkParamId(channel, p + "_attack"));
+            add(trkParamId(channel, p + "_release"));
+            add(trkParamId(channel, p + "_makeup"));
+            add(trkParamId(channel, p + "_bypass"));
+        }
+    }
+}
+
+void FrankensteinAudioProcessor::parameterChanged(const juce::String& parameterID, float)
+{
+    if (gPushingParameters || !parameterID.startsWith("trk"))
+        return;
+
+    const int underscore = parameterID.indexOfChar('_');
+    if (underscore <= 3)
+        return;
+
+    const int channel = parameterID.substring(3, underscore).getIntValue() - 1;
+    if (channel < 0 || channel >= channelCount)
+        return;
+
+    const auto index = static_cast<size_t>(channel);
+    const auto suffix = parameterID.substring(underscore + 1);
+
+    const bool isSampleParam = (suffix == "trimStart" || suffix == "trimEnd" || suffix == "fadeIn" || suffix == "fadeOut"
+                             || suffix == "gain" || suffix == "tuneSemi" || suffix == "tuneCents" || suffix == "loop"
+                             || suffix == "reverse" || suffix == "normalize" || suffix == "timeMode"
+                             || suffix == "fitLines" || suffix == "sampleBpm" || suffix == "slices");
+
+    if (isSampleParam)
+    {
+        if (suffix == "slices")
+            sliceAutomationPending[index].store(true, std::memory_order_release);
+        else if (suffix == "reverse")
+            reverseAutomationPending[index].store(true, std::memory_order_release);
+        else if (suffix == "normalize")
+            normalizeAutomationPending[index].store(true, std::memory_order_release);
+        sampleUiDirty[index].store(true, std::memory_order_release);
+    }
+    else
+    {
+        fxParamDirty[index].store(true, std::memory_order_release);
+        fxUiDirty[index].store(true, std::memory_order_release);
+    }
+}
+
+void FrankensteinAudioProcessor::applyPendingAutomationUpdates()
+{
+    for (int channel = 0; channel < channelCount; ++channel)
+    {
+        const auto index = static_cast<size_t>(channel);
+        const auto& sp = parameterPointers.sample[index];
+
+        if (sliceAutomationPending[index].exchange(false, std::memory_order_acquire))
+        {
+            const int choice = juce::jlimit(0, 5, juce::roundToInt(sp.slices->load()));
+            const int wanted = kSliceChoices[choice];
+            const juce::SpinLock::ScopedLockType lock(settingsLock);
+            buildEqualSlicePoints(sampleSettings[index], wanted);
+            sliceCounts[index].store(wanted, std::memory_order_relaxed);
+        }
+
+        if (reverseAutomationPending[index].exchange(false, std::memory_order_acquire))
+        {
+            const bool rev = sp.reverse->load() > 0.5f;
+            const juce::SpinLock::ScopedLockType lock(settingsLock);
+            if (sampleSettings[index].reverse != rev)
+            {
+                sampleSettings[index].reverse = rev;
+                const auto first = sampleSettings[index].slicePoints[0];
+                const auto last = sampleSettings[index].slicePoints[static_cast<size_t>(sampleSettings[index].slicePointCount - 1)];
+                for (int i = 0; i < sampleSettings[index].slicePointCount; ++i)
+                    sampleSettings[index].slicePoints[static_cast<size_t>(i)] = (first + last) - sampleSettings[index].slicePoints[static_cast<size_t>(i)];
+                for (int i = 0; i < sampleSettings[index].slicePointCount / 2; ++i)
+                    std::swap(sampleSettings[index].slicePoints[static_cast<size_t>(i)],
+                              sampleSettings[index].slicePoints[static_cast<size_t>(sampleSettings[index].slicePointCount - 1 - i)]);
+            }
+        }
+
+        if (normalizeAutomationPending[index].exchange(false, std::memory_order_acquire))
+        {
+            const bool norm = sp.normalize->load() > 0.5f;
+            {
+                const juce::SpinLock::ScopedLockType lock(settingsLock);
+                sampleSettings[index].normalize = norm;
+            }
+            if (norm)
+            {
+                const juce::SpinLock::ScopedLockType lock(sampleLock);
+                if (auto* sample = currentSamples[index].load(std::memory_order_acquire))
+                {
+                    const auto frames = sample->audio.getNumSamples();
+                    const auto peak = frames > 0 ? sample->audio.getMagnitude(0, frames) : 0.0f;
+                    if (peak > 0.0f)
+                        sample->audio.applyGain(0, frames, 1.0f / peak);
+                }
+            }
+        }
+    }
+}
+
+void FrankensteinAudioProcessor::beginTrackGesture(int channel, const juce::String& suffix)
+{
+    if (channel < 0 || channel >= channelCount)
+        return;
+    if (auto* p = parameters.getParameter(trkParamId(channel, suffix)))
+        p->beginChangeGesture();
+}
+
+void FrankensteinAudioProcessor::endTrackGesture(int channel, const juce::String& suffix)
+{
+    if (channel < 0 || channel >= channelCount)
+        return;
+    if (auto* p = parameters.getParameter(trkParamId(channel, suffix)))
+        p->endChangeGesture();
+}
+
+bool FrankensteinAudioProcessor::consumeFxUiDirty(int channel)
+{
+    if (channel < 0 || channel >= channelCount)
+        return false;
+    return fxUiDirty[static_cast<size_t>(channel)].exchange(false, std::memory_order_acquire);
+}
+
+bool FrankensteinAudioProcessor::consumeSampleUiDirty(int channel)
+{
+    if (channel < 0 || channel >= channelCount)
+        return false;
+    applyPendingAutomationUpdates();
+    return sampleUiDirty[static_cast<size_t>(channel)].exchange(false, std::memory_order_acquire);
+}
+
+fx::TrackFxSettings FrankensteinAudioProcessor::readTrackFxFromParameters(int channel) const
+{
+    const auto index = static_cast<size_t>(juce::jlimit(0, channelCount - 1, channel));
+    const auto& fp = parameterPointers.fx[index];
+    fx::TrackFxSettings s;
+
+    s.hpf.on = fp.hpfOn->load() > 0.5f;
+    s.hpf.freq = fp.hpfFreq->load();
+    s.hpf.q = fp.hpfQ->load();
+    s.lpf.on = fp.lpfOn->load() > 0.5f;
+    s.lpf.freq = fp.lpfFreq->load();
+    s.lpf.q = fp.lpfQ->load();
+
+    s.eqOn = fp.eqOn->load() > 0.5f;
+    for (int b = 0; b < fx::kEqBands; ++b)
+    {
+        const auto bi = static_cast<size_t>(b);
+        s.eq[bi].freq = fp.eqFreq[bi]->load();
+        s.eq[bi].gain = fp.eqGain[bi]->load();
+        s.eq[bi].q = fp.eqQ[bi]->load();
+    }
+
+    s.compOn = fp.compOn->load() > 0.5f;
+    for (int c = 0; c < fx::kCrossovers; ++c)
+        s.crossover[static_cast<size_t>(c)] = fp.xover[static_cast<size_t>(c)]->load();
+
+    for (int b = 0; b < fx::kCompBands; ++b)
+    {
+        const auto bi = static_cast<size_t>(b);
+        s.comp[bi].threshold = fp.compThresh[bi]->load();
+        s.comp[bi].ratio = fp.compRatio[bi]->load();
+        s.comp[bi].attack = fp.compAttack[bi]->load();
+        s.comp[bi].release = fp.compRelease[bi]->load();
+        s.comp[bi].makeup = fp.compMakeup[bi]->load();
+        s.comp[bi].bypass = fp.compBypass[bi]->load() > 0.5f;
+    }
+
+    s.sat.on = fp.satOn->load() > 0.5f;
+    s.sat.drive = fp.satDrive->load();
+    s.sat.warmth = fp.satWarmth->load();
+    s.sat.tone = fp.satTone->load();
+    s.sat.mix = fp.satMix->load();
+    s.sat.output = fp.satOutput->load();
+
+    s.echo.on = fp.echoOn->load() > 0.5f;
+    s.echo.sync = fp.echoSync->load() > 0.5f;
+    s.echo.timeMs = fp.echoTime->load();
+    s.echo.lines = juce::roundToInt(fp.echoLines->load());
+    s.echo.feedback = fp.echoFeedback->load();
+    s.echo.tone = fp.echoTone->load();
+    s.echo.pingPong = fp.echoPingPong->load() > 0.5f;
+    s.echo.mix = fp.echoMix->load();
+
+    s.reverb.on = fp.reverbOn->load() > 0.5f;
+    s.reverb.size = fp.reverbSize->load();
+    s.reverb.damping = fp.reverbDamping->load();
+    s.reverb.preDelay = fp.reverbPreDelay->load();
+    s.reverb.width = fp.reverbWidth->load();
+    s.reverb.mix = fp.reverbMix->load();
+
+    s.sanitize();
+    return s;
+}
+
+void FrankensteinAudioProcessor::pushTrackFxToParameters(int channel, const fx::TrackFxSettings& s)
+{
+    gPushingParameters = true;
+
+    setParamPlain(parameters, trkParamId(channel, "hpfOn"), s.hpf.on ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "hpfFreq"), s.hpf.freq);
+    setParamPlain(parameters, trkParamId(channel, "hpfQ"), s.hpf.q);
+    setParamPlain(parameters, trkParamId(channel, "lpfOn"), s.lpf.on ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "lpfFreq"), s.lpf.freq);
+    setParamPlain(parameters, trkParamId(channel, "lpfQ"), s.lpf.q);
+
+    setParamPlain(parameters, trkParamId(channel, "eqOn"), s.eqOn ? 1.0f : 0.0f);
+    for (int b = 0; b < fx::kEqBands; ++b)
+    {
+        const auto bi = static_cast<size_t>(b);
+        const juce::String p = "eq" + juce::String(b + 1);
+        setParamPlain(parameters, trkParamId(channel, p + "_freq"), s.eq[bi].freq);
+        setParamPlain(parameters, trkParamId(channel, p + "_gain"), s.eq[bi].gain);
+        setParamPlain(parameters, trkParamId(channel, p + "_q"), s.eq[bi].q);
+    }
+
+    setParamPlain(parameters, trkParamId(channel, "compOn"), s.compOn ? 1.0f : 0.0f);
+    for (int c = 0; c < fx::kCrossovers; ++c)
+        setParamPlain(parameters, trkParamId(channel, "xover" + juce::String(c + 1)), s.crossover[static_cast<size_t>(c)]);
+
+    for (int b = 0; b < fx::kCompBands; ++b)
+    {
+        const auto bi = static_cast<size_t>(b);
+        const juce::String p = "comp" + juce::String(b + 1);
+        setParamPlain(parameters, trkParamId(channel, p + "_thresh"), s.comp[bi].threshold);
+        setParamPlain(parameters, trkParamId(channel, p + "_ratio"), s.comp[bi].ratio);
+        setParamPlain(parameters, trkParamId(channel, p + "_attack"), s.comp[bi].attack);
+        setParamPlain(parameters, trkParamId(channel, p + "_release"), s.comp[bi].release);
+        setParamPlain(parameters, trkParamId(channel, p + "_makeup"), s.comp[bi].makeup);
+        setParamPlain(parameters, trkParamId(channel, p + "_bypass"), s.comp[bi].bypass ? 1.0f : 0.0f);
+    }
+
+    setParamPlain(parameters, trkParamId(channel, "satOn"), s.sat.on ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "satDrive"), s.sat.drive);
+    setParamPlain(parameters, trkParamId(channel, "satWarmth"), s.sat.warmth);
+    setParamPlain(parameters, trkParamId(channel, "satTone"), s.sat.tone);
+    setParamPlain(parameters, trkParamId(channel, "satMix"), s.sat.mix);
+    setParamPlain(parameters, trkParamId(channel, "satOutput"), s.sat.output);
+
+    setParamPlain(parameters, trkParamId(channel, "echoOn"), s.echo.on ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "echoSync"), s.echo.sync ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "echoTime"), s.echo.timeMs);
+    setParamPlain(parameters, trkParamId(channel, "echoLines"), static_cast<float>(s.echo.lines));
+    setParamPlain(parameters, trkParamId(channel, "echoFeedback"), s.echo.feedback);
+    setParamPlain(parameters, trkParamId(channel, "echoTone"), s.echo.tone);
+    setParamPlain(parameters, trkParamId(channel, "echoPingPong"), s.echo.pingPong ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "echoMix"), s.echo.mix);
+
+    setParamPlain(parameters, trkParamId(channel, "reverbOn"), s.reverb.on ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "reverbSize"), s.reverb.size);
+    setParamPlain(parameters, trkParamId(channel, "reverbDamping"), s.reverb.damping);
+    setParamPlain(parameters, trkParamId(channel, "reverbPreDelay"), s.reverb.preDelay);
+    setParamPlain(parameters, trkParamId(channel, "reverbWidth"), s.reverb.width);
+    setParamPlain(parameters, trkParamId(channel, "reverbMix"), s.reverb.mix);
+
+    gPushingParameters = false;
+}
+
+void FrankensteinAudioProcessor::pushSampleSettingsToParameters(int channel, const SampleSettings& settings, int totalFrames)
+{
+    gPushingParameters = true;
+
+    if (totalFrames > 0)
+    {
+        const int endFrame = settings.endFrame > 0 ? settings.endFrame : totalFrames;
+        const float region = static_cast<float>(juce::jmax(1, endFrame - settings.startFrame));
+        setParamPlain(parameters, trkParamId(channel, "trimStart"), static_cast<float>(settings.startFrame) / static_cast<float>(totalFrames));
+        setParamPlain(parameters, trkParamId(channel, "trimEnd"), static_cast<float>(endFrame) / static_cast<float>(totalFrames));
+        setParamPlain(parameters, trkParamId(channel, "fadeIn"), settings.fadeInFrames / region);
+        setParamPlain(parameters, trkParamId(channel, "fadeOut"), settings.fadeOutFrames / region);
+    }
+    else
+    {
+        setParamPlain(parameters, trkParamId(channel, "trimStart"), 0.0f);
+        setParamPlain(parameters, trkParamId(channel, "trimEnd"), 1.0f);
+        setParamPlain(parameters, trkParamId(channel, "fadeIn"), 0.0f);
+        setParamPlain(parameters, trkParamId(channel, "fadeOut"), 0.0f);
+    }
+
+    setParamPlain(parameters, trkParamId(channel, "gain"), settings.gain);
+    setParamPlain(parameters, trkParamId(channel, "tuneSemi"), static_cast<float>(settings.tuneSemitones));
+    setParamPlain(parameters, trkParamId(channel, "tuneCents"), static_cast<float>(settings.tuneCents));
+    setParamPlain(parameters, trkParamId(channel, "loop"), settings.loopSlices ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "reverse"), settings.reverse ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "normalize"), settings.normalize ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "timeMode"), static_cast<float>(settings.timeMode));
+    setParamPlain(parameters, trkParamId(channel, "fitLines"), static_cast<float>(settings.fitLines));
+    setParamPlain(parameters, trkParamId(channel, "sampleBpm"), settings.sampleBpm);
+    setParamPlain(parameters, trkParamId(channel, "slices"), static_cast<float>(sliceCountToChoiceIndex(sliceCountFromPoints(settings))));
+
+    gPushingParameters = false;
+}
+
+fx::TrackFxSettings FrankensteinAudioProcessor::getTrackFx(int channel) const
+{
+    return readTrackFxFromParameters(channel);
+}
+
+void FrankensteinAudioProcessor::setTrackFx(int channel, const fx::TrackFxSettings& settings)
+{
+    auto clean = settings;
+    clean.sanitize();
+    const int c = juce::jlimit(0, channelCount - 1, channel);
+    pushTrackFxToParameters(c, clean);
+    fxParamDirty[static_cast<size_t>(c)].store(true, std::memory_order_release);
+}
+
+bool FrankensteinAudioProcessor::isTrackOutputActive(int channel) const
+{
+    const auto* bus = getBus(false, 1 + juce::jlimit(0, channelCount - 1, channel));
+    return bus != nullptr && bus->isEnabled() && bus->getNumberOfChannels() > 0;
+}
+
+void FrankensteinAudioProcessor::syncTrackFx(int channel)
+{
+    const auto index = static_cast<size_t>(channel);
+    if (fxParamDirty[index].exchange(false, std::memory_order_acquire))
+        fxUnits[index].configure(readTrackFxFromParameters(channel));
+}
+
+int FrankensteinAudioProcessor::extendSliceCountFromValue(int v)
+{
+    if (v <= 0)
+        return 0;
+
+    int best = kSliceChoices[0];
+    int bestDiff = std::abs(best - v);
+    for (int choice : kSliceChoices)
+    {
+        const int diff = std::abs(choice - v);
+        if (diff < bestDiff)
+        {
+            bestDiff = diff;
+            best = choice;
+        }
+    }
+    return best;
 }
 
 juce::String FrankensteinAudioProcessor::commandName(int command)
 {
     switch (command)
     {
-        case CmdPitchSlide:    return "Glide to Next Note";
+        case CmdExtend:        return "Extend (Slice Count)";
         case CmdVibrato:       return "Vibrato";
         case CmdArpeggio:      return "Arpeggio";
         case CmdRoll:          return "Note Roll";
@@ -198,7 +790,7 @@ char FrankensteinAudioProcessor::commandLetter(int command)
 {
     switch (command)
     {
-        case CmdPitchSlide:    return 'B';
+        case CmdExtend:        return 'X';
         case CmdVibrato:       return '4';
         case CmdArpeggio:      return '0';
         case CmdRoll:          return 'E';
@@ -237,12 +829,7 @@ void FrankensteinAudioProcessor::prepareToPlay(double sampleRate, int)
     lastPatternLength = 0;
     playingLine.store(-1, std::memory_order_relaxed);
 
-    // Registered lazily rather than in the constructor (that made the host's
-    // plugin load slow), but never later than the first time a file is read.
     ensureFormatsRegistered();
-
-    // The stretch tables and each track's stretcher buffers are allocated
-    // here, on the host's thread, so the audio thread never allocates.
     stretchTables.prepare();
     for (auto& engine : engines)
     {
@@ -250,16 +837,14 @@ void FrankensteinAudioProcessor::prepareToPlay(double sampleRate, int)
         engine.reset();
     }
 
-    // Each track gets its EQ and compressor set up for this sample rate, and a block buffer.
-    // The buffers are sized here, never on the audio thread.
     for (int channel = 0; channel < channelCount; ++channel)
     {
         const auto index = static_cast<size_t>(channel);
         fxUnits[index].prepare(preparedSampleRate);
         trackBuffers[index * 2].assign(static_cast<size_t>(maxBlockFrames), 0.0f);
         trackBuffers[index * 2 + 1].assign(static_cast<size_t>(maxBlockFrames), 0.0f);
+        fxParamDirty[index].store(true, std::memory_order_release);
     }
-    fxLocalVersion.fill(0xFFFFFFFFu);      // forces the first block to pull the current settings
 
     lineClock = 0.0;
     tickIndex = 0;
@@ -282,7 +867,6 @@ bool FrankensteinAudioProcessor::isBusesLayoutSupported(const BusesLayout& layou
     if (output != juce::AudioChannelSet::mono() && output != juce::AudioChannelSet::stereo())
         return false;
 
-    // The track outputs are off, mono or stereo.
     for (int bus = 1; bus < layouts.outputBuses.size(); ++bus)
     {
         const auto set = layouts.outputBuses[bus];
@@ -355,8 +939,6 @@ bool FrankensteinAudioProcessor::loadSample(int channel, const juce::File& file,
         return false;
     }
 
-    // Hosts usually restore state BEFORE prepareToPlay, so the readers cannot
-    // be left for prepareToPlay to register or a restored sample never loads.
     ensureFormatsRegistered();
     std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
     if (reader == nullptr)
@@ -399,22 +981,24 @@ bool FrankensteinAudioProcessor::loadSample(int channel, const juce::File& file,
     sampleMissing[static_cast<size_t>(channel)].store(false, std::memory_order_relaxed);
     expectedSampleNames[static_cast<size_t>(channel)].clear();
 
-    // A fresh load resets the trim, fades and slice layout for the new file.
-    // Restoring saved state supplies its own settings instead, so this is
-    // skipped - otherwise the load wipes them and the sample comes back bare.
     if (resetSettings)
     {
-        const juce::SpinLock::ScopedLockType lock(settingsLock);
-        auto& settings = sampleSettings[static_cast<size_t>(channel)];
-        const auto sliceCount = juce::jmax(1, sliceCountFromPoints(settings));
-        settings.startFrame = 0;
-        settings.endFrame = numSamples;
-        settings.gain = 1.0f;
-        settings.fadeInFrames = 0.0f;
-        settings.fadeOutFrames = 0.0f;
-        settings.reverse = false;
-        buildEqualSlicePoints(settings, sliceCount);
-        sliceCounts[static_cast<size_t>(channel)].store(sliceCount, std::memory_order_relaxed);
+        SampleSettings copy;
+        {
+            const juce::SpinLock::ScopedLockType lock(settingsLock);
+            auto& settings = sampleSettings[static_cast<size_t>(channel)];
+            const auto sliceCount = juce::jmax(1, sliceCountFromPoints(settings));
+            settings.startFrame = 0;
+            settings.endFrame = numSamples;
+            settings.gain = 1.0f;
+            settings.fadeInFrames = 0.0f;
+            settings.fadeOutFrames = 0.0f;
+            settings.reverse = false;
+            buildEqualSlicePoints(settings, sliceCount);
+            sliceCounts[static_cast<size_t>(channel)].store(sliceCount, std::memory_order_relaxed);
+            copy = settings;
+        }
+        pushSampleSettingsToParameters(channel, copy, numSamples);
     }
 
     errorMessage.clear();
@@ -428,8 +1012,6 @@ void FrankensteinAudioProcessor::clearSample(int channel)
 
     const auto index = static_cast<size_t>(channel);
     {
-        // The audio itself stays alive in sampleStorage: a note that is sounding right now
-        // may still be reading it. Only the track's pointer to it goes.
         const juce::SpinLock::ScopedLockType lock(sampleLock);
         currentSamples[index].store(nullptr, std::memory_order_release);
         samplePaths[index].clear();
@@ -438,15 +1020,15 @@ void FrankensteinAudioProcessor::clearSample(int channel)
     sampleMissing[index].store(false, std::memory_order_relaxed);
     expectedSampleNames[index].clear();
 
+    SampleSettings fresh;
+    buildEqualSlicePoints(fresh, 1);
     {
         const juce::SpinLock::ScopedLockType lock(settingsLock);
-        SampleSettings fresh;
-        buildEqualSlicePoints(fresh, 1);
         sampleSettings[index] = fresh;
         sliceCounts[index].store(1, std::memory_order_relaxed);
     }
+    pushSampleSettingsToParameters(channel, fresh, 0);
 
-    // The audio thread owns the engines, so it is asked to silence the track.
     engineResetRequested[index].store(true);
 }
 
@@ -515,11 +1097,6 @@ juce::String FrankensteinAudioProcessor::getSamplePath(int channel) const
     return samplePaths[static_cast<size_t>(channel)];
 }
 
-// ---- sample library -------------------------------------------------------
-
-// The library folder is remembered in a small settings file in the per-user
-// application data directory, not in the project. That way it survives a
-// reinstall and does not travel with a project.
 juce::File FrankensteinAudioProcessor::librarySettingsFile()
 {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -565,8 +1142,6 @@ juce::StringArray FrankensteinAudioProcessor::getLibraryEntries() const
     if (!folder.isDirectory())
         return {};
 
-    // One level deep, audio files only. A sort keeps the list stable between
-    // opens, which matters when you are picking by name.
     juce::StringArray entries;
     for (const auto& item : juce::RangedDirectoryIterator(folder, false, "*.wav;*.aif;*.aiff;*.flac;*.ogg",
                                                           juce::File::findFiles))
@@ -604,8 +1179,6 @@ juce::String FrankensteinAudioProcessor::exportCurrentSample(int channel, juce::
         return {};
     }
 
-    // Writing into a subfolder named after the sample keeps the whole sample
-    // and its chops together, inside the folder the user chose.
     const auto baseName = libraryEntryBaseName(channel);
     if (baseName.isEmpty())
     {
@@ -643,7 +1216,6 @@ juce::String FrankensteinAudioProcessor::exportCurrentSample(int channel, juce::
     const auto regionLength = static_cast<float>(regionEnd - regionStart);
     const auto sliceCount = juce::jmax(1, settings.slicePointCount - 1);
 
-    // 1. the whole sample, trimmed region and all.
     {
         const auto fullFile = target.getChildFile(baseName + ".wav");
         juce::WavAudioFormat wav;
@@ -662,8 +1234,6 @@ juce::String FrankensteinAudioProcessor::exportCurrentSample(int channel, juce::
         writer.reset();
     }
 
-    // 2. one file per slice, cut at the slice points so each chop is a real
-    //    file that can go into any other DAW.
     int written = 0;
     for (int slice = 0; slice < sliceCount; ++slice)
     {
@@ -697,8 +1267,6 @@ juce::String FrankensteinAudioProcessor::exportCurrentSample(int channel, juce::
     return target.getFullPathName() + "|" + juce::String(written);
 }
 
-// A safe base name for the export folder: the sample's own name without its
-// extension, with anything that cannot go in a path replaced.
 juce::String FrankensteinAudioProcessor::libraryEntryBaseName(int channel) const
 {
     auto name = getSamplePath(channel);
@@ -717,11 +1285,6 @@ juce::String FrankensteinAudioProcessor::libraryEntryBaseName(int channel) const
     return juce::File::createLegalFileName(base);
 }
 
-//  ---- pattern files -------------------------------------------------------
-
-//  A pattern written to disk, so it survives a host that does not ask this
-//  plugin to save more than once. The file is plain text: one line per
-//  non-empty cell, then the track settings. Easy to read, easy to diff.
 juce::File FrankensteinAudioProcessor::patternFolderSettingsFile()
 {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -778,8 +1341,6 @@ juce::String FrankensteinAudioProcessor::savePatternToFile(const juce::String& n
     const auto file = folder.getChildFile(base + ".fpat");
     juce::StringArray lines;
 
-    //  Header: the pattern number, the length and the slice count so a load
-    //  knows what it is getting.
     lines.add("FT2PATTERN 1");
     lines.add("pattern=" + juce::String(getCurrentPattern()));
     lines.add("length=" + juce::String(getPatternLength()));
@@ -805,7 +1366,6 @@ juce::String FrankensteinAudioProcessor::savePatternToFile(const juce::String& n
                 }
     }
 
-    //  Track settings, so a load brings back the trim, slices and loop flag too.
     for (int channel = 0; channel < channelCount; ++channel)
     {
         const auto settings = getSampleSettings(channel);
@@ -850,8 +1410,6 @@ bool FrankensteinAudioProcessor::loadPatternFromFile(const juce::File& file, juc
         return false;
     }
 
-    //  Collect first, then apply, so a half-read file cannot leave the pattern
-    //  in a worse state than it started.
     juce::StringArray cellLines, trackLines;
     int savedPattern = -1, savedLength = 0;
 
@@ -902,7 +1460,6 @@ bool FrankensteinAudioProcessor::loadPatternFromFile(const juce::File& file, juc
         }
     }
 
-    //  Track settings, applied after any sample is loaded so nothing resets them.
     for (const auto& entry : trackLines)
     {
         auto f = juce::StringArray::fromTokens(entry, ",", "");
@@ -939,7 +1496,6 @@ bool FrankensteinAudioProcessor::loadPatternFromFile(const juce::File& file, juc
         setSampleSettings(channel, settings);
     }
 
-    //  Put the transport back where it was.
     if (savedPattern >= 0 && savedPattern < patternCount)
         if (auto* p = parameters.getParameter("pattern"))
             p->setValueNotifyingHost(static_cast<float>(savedPattern)
@@ -992,9 +1548,8 @@ void FrankensteinAudioProcessor::setSliceCount(int channel, int count)
     if (channel < 0 || channel >= channelCount)
         return;
 
-    static constexpr int choices[] { 1, 2, 4, 8, 16, 32 };
-    auto closest = choices[0];
-    for (const auto choice : choices)
+    auto closest = kSliceChoices[0];
+    for (const auto choice : kSliceChoices)
         if (std::abs(choice - count) < std::abs(closest - count))
             closest = choice;
 
@@ -1003,6 +1558,10 @@ void FrankensteinAudioProcessor::setSliceCount(int channel, int count)
         buildEqualSlicePoints(sampleSettings[static_cast<size_t>(channel)], closest);
     }
     sliceCounts[static_cast<size_t>(channel)].store(closest, std::memory_order_relaxed);
+
+    gPushingParameters = true;
+    setParamPlain(parameters, trkParamId(channel, "slices"), static_cast<float>(sliceCountToChoiceIndex(closest)));
+    gPushingParameters = false;
 }
 
 int FrankensteinAudioProcessor::getSliceCount(int channel) const
@@ -1074,7 +1633,7 @@ void FrankensteinAudioProcessor::setSampleSettings(int channel, SampleSettings s
     settings.tuneCents = juce::jlimit(-100, 100, settings.tuneCents);
     settings.timeMode = juce::jlimit(0, 2, settings.timeMode);
     settings.fitLines = juce::jlimit(0, 256, settings.fitLines);
-    settings.sampleBpm = juce::jlimit(0.0f, 400.0f, settings.sampleBpm);
+    settings.sampleBpm = juce::jlimit(0.0f, 300.0f, settings.sampleBpm);
     settings.slicePointCount = juce::jlimit(2, maxSlices + 1, settings.slicePointCount);
     for (int i = 0; i < settings.slicePointCount; ++i)
         settings.slicePoints[static_cast<size_t>(i)] = juce::jlimit(0.0f, 1.0f, settings.slicePoints[static_cast<size_t>(i)]);
@@ -1086,6 +1645,7 @@ void FrankensteinAudioProcessor::setSampleSettings(int channel, SampleSettings s
         sampleSettings[static_cast<size_t>(channel)] = settings;
     }
     sliceCounts[static_cast<size_t>(channel)].store(sliceCountFromPoints(settings), std::memory_order_relaxed);
+    pushSampleSettingsToParameters(channel, settings, totalFrames);
 }
 
 void FrankensteinAudioProcessor::normaliseSample(int channel)
@@ -1116,18 +1676,25 @@ void FrankensteinAudioProcessor::reverseSample(int channel)
     if (channel < 0 || channel >= channelCount)
         return;
 
-    const juce::SpinLock::ScopedLockType lock(settingsLock);
-    auto& settings = sampleSettings[static_cast<size_t>(channel)];
-    settings.reverse = !settings.reverse;
+    SampleSettings copy;
+    {
+        const juce::SpinLock::ScopedLockType lock(settingsLock);
+        auto& settings = sampleSettings[static_cast<size_t>(channel)];
+        settings.reverse = !settings.reverse;
 
-    const auto first = settings.slicePoints[0];
-    const auto last = settings.slicePoints[static_cast<size_t>(settings.slicePointCount - 1)];
-    for (int i = 0; i < settings.slicePointCount; ++i)
-        settings.slicePoints[static_cast<size_t>(i)] = (first + last) - settings.slicePoints[static_cast<size_t>(i)];
+        const auto first = settings.slicePoints[0];
+        const auto last = settings.slicePoints[static_cast<size_t>(settings.slicePointCount - 1)];
+        for (int i = 0; i < settings.slicePointCount; ++i)
+            settings.slicePoints[static_cast<size_t>(i)] = (first + last) - settings.slicePoints[static_cast<size_t>(i)];
 
-    for (int i = 0; i < settings.slicePointCount / 2; ++i)
-        std::swap(settings.slicePoints[static_cast<size_t>(i)],
-                  settings.slicePoints[static_cast<size_t>(settings.slicePointCount - 1 - i)]);
+        for (int i = 0; i < settings.slicePointCount / 2; ++i)
+            std::swap(settings.slicePoints[static_cast<size_t>(i)],
+                      settings.slicePoints[static_cast<size_t>(settings.slicePointCount - 1 - i)]);
+        copy = settings;
+    }
+
+    auto* sample = currentSamples[static_cast<size_t>(channel)].load(std::memory_order_acquire);
+    pushSampleSettingsToParameters(channel, copy, sample != nullptr ? sample->audio.getNumSamples() : 0);
 }
 
 void FrankensteinAudioProcessor::clearTrim(int channel)
@@ -1154,7 +1721,6 @@ double FrankensteinAudioProcessor::ppqForLine(int line)
     return static_cast<double>(line) / linesPerQuarter;
 }
 
-//  A track is heard unless it is muted, or some track is soloed and it is not that one.
 bool FrankensteinAudioProcessor::isTrackAudible(int channel) const
 {
     const auto index = static_cast<size_t>(channel);
@@ -1200,14 +1766,10 @@ void FrankensteinAudioProcessor::beginLine(int absoluteLine, int sampleOffset, i
             activeMidiNotes[trackIndex] = -1;
         }
 
-        //  A note on a muted track is not played, but a command still reaches
-        //  the sound already running, so the track state stays in step.
         const auto playsNote = cell.note >= 0 && !muted;
 
         if (playsNote)
         {
-            //  The MIDI note fires at the delayed tick, so what you hear and what
-            //  the host records agree with the audio.
             const auto delayTicks = command == CmdDelay ? juce::jlimit(0, ft::kTicksPerLine - 1, x) : 0;
             const auto midiOffset = juce::jlimit(0, juce::jmax(0, blockFrames - 1),
                                                  sampleOffset + juce::roundToInt(delayTicks * framesPerTick));
@@ -1224,15 +1786,42 @@ void FrankensteinAudioProcessor::beginLine(int absoluteLine, int sampleOffset, i
         auto* sample = currentSamples[trackIndex].load(std::memory_order_acquire);
         auto settings = getSampleSettings(channel);
 
+        const auto& sp = parameterPointers.sample[trackIndex];
+        settings.gain = sp.gain->load();
+        settings.tuneSemitones = juce::roundToInt(sp.tuneSemi->load());
+        settings.tuneCents = juce::roundToInt(sp.tuneCents->load());
+        settings.loopSlices = sp.loop->load() > 0.5f;
+        settings.reverse = sp.reverse->load() > 0.5f;
+        settings.timeMode = juce::jlimit(0, 2, juce::roundToInt(sp.timeMode->load()));
+        settings.fitLines = juce::roundToInt(sp.fitLines->load());
+        settings.sampleBpm = sp.sampleBpm->load();
+
+        const int paramSlices = kSliceChoices[juce::jlimit(0, 5, juce::roundToInt(sp.slices->load()))];
+        if (paramSlices != sliceCountFromPoints(settings))
+            buildEqualSlicePoints(settings, paramSlices);
+
         if (playsNote && sample != nullptr && sample->audio.getNumSamples() > 0)
         {
             const auto totalFrames = sample->audio.getNumSamples();
+            settings.startFrame = juce::jlimit(0, totalFrames - 1, juce::roundToInt(sp.trimStart->load() * static_cast<float>(totalFrames)));
+            settings.endFrame = juce::jlimit(settings.startFrame + 1, totalFrames, juce::roundToInt(sp.trimEnd->load() * static_cast<float>(totalFrames)));
+            const auto reg = static_cast<float>(settings.endFrame - settings.startFrame);
+            settings.fadeInFrames = juce::jlimit(0.0f, reg, sp.fadeIn->load() * reg);
+            settings.fadeOutFrames = juce::jlimit(0.0f, reg, sp.fadeOut->load() * reg);
+
+            // Extend (X): override slice count ONLY for this note
+            if (command == CmdExtend)
+            {
+                const int extSlices = extendSliceCountFromValue((x << 4) | y);
+                if (extSlices > 0)
+                    buildEqualSlicePoints(settings, extSlices);
+            }
+
             const auto sliceCount = juce::jmax(1, settings.slicePointCount - 1);
             const auto slice = juce::jlimit(0, sliceCount - 1, cell.slice);
 
-            const auto regionStart = juce::jlimit(0, totalFrames - 1, settings.startFrame);
-            const auto regionEnd = juce::jlimit(regionStart + 1, totalFrames,
-                                                settings.endFrame > 0 ? settings.endFrame : totalFrames);
+            const auto regionStart = settings.startFrame;
+            const auto regionEnd = settings.endFrame;
             const auto regionLength = static_cast<float>(regionEnd - regionStart);
 
             auto start = regionStart + juce::roundToInt(settings.slicePoints[static_cast<size_t>(slice)] * regionLength);
@@ -1268,26 +1857,6 @@ void FrankensteinAudioProcessor::beginLine(int absoluteLine, int sampleOffset, i
             }
         }
 
-        //  Glide runs to the next note on this track, wherever it sits.
-        auto glideTarget = 0.0;
-        auto hasGlide = false;
-        if (command == CmdPitchSlide)
-        {
-            for (int look = 1; look <= length; ++look)
-            {
-                const auto probe = (line + look) % length;
-                const auto probeCell = getCell(patternIndex, channel, probe);
-                if (probeCell.note >= 0)
-                {
-                    glideTarget = static_cast<double>(probeCell.note - 60 + settings.tuneSemitones)
-                                + static_cast<double>(settings.tuneCents) / 100.0;
-                    hasGlide = true;
-                    break;
-                }
-            }
-        }
-
-        //  A note that cannot sound (no sample loaded) still ends the old one.
         if (cell.note >= 0 && !hasNote)
             engine.cutCurrent();
 
@@ -1298,7 +1867,7 @@ void FrankensteinAudioProcessor::beginLine(int absoluteLine, int sampleOffset, i
         extras.e4 = cell.command.extra4;
 
         engine.setTiming(framesPerLine);
-        engine.processRow(hasNote, params, command, x, y, extras, framesPerLine, glideTarget, hasGlide);
+        engine.processRow(hasNote, params, command, x, y, extras, framesPerLine);
         engine.tick(0);
     }
 
@@ -1325,8 +1894,6 @@ void FrankensteinAudioProcessor::stopVoices(juce::MidiBuffer& outputMidi)
         playingSlices[static_cast<size_t>(channel)].store(-1, std::memory_order_relaxed);
 }
 
-//  The end of a block: each track's collected audio goes through its own effects, feeds the
-//  oscilloscope, and is sent to its own output (if the host uses it) and to the main mix.
 void FrankensteinAudioProcessor::finishBlock(juce::AudioBuffer<float>& buffer, int sampleCount, float master)
 {
     std::array<bool, channelCount> ownOutput {};
@@ -1352,7 +1919,6 @@ void FrankensteinAudioProcessor::finishBlock(juce::AudioBuffer<float>& buffer, i
                 meter.store(0.0f, std::memory_order_relaxed);
         }
 
-        // The scope shows the track as it leaves its effects.
         auto head = scopeHead[index];
         for (int i = 0; i < sampleCount; ++i)
         {
@@ -1362,8 +1928,6 @@ void FrankensteinAudioProcessor::finishBlock(juce::AudioBuffer<float>& buffer, i
         scopeHead[index] = head;
         scopePublished[index].store(head, std::memory_order_release);
 
-        // The track's own output: its audio after volume, mute, solo and effects (not the master
-        // level or the soft clip). Only if the host has switched that output on.
         if (auto* bus = getBus(false, 1 + channel); bus != nullptr && bus->isEnabled() && bus->getNumberOfChannels() > 0)
         {
             auto trackOutput = getBusBuffer(buffer, false, 1 + channel);
@@ -1371,8 +1935,6 @@ void FrankensteinAudioProcessor::finishBlock(juce::AudioBuffer<float>& buffer, i
             if (trackOutput.getNumChannels() > 1)
                 trackOutput.copyFrom(1, 0, right, sampleCount);
 
-            // A test tone from the editor goes to this output only (never the main mix), so the
-            // routing in the DAW can be checked without playing the pattern.
             if (outputTestRequested[index].exchange(false))
                 testToneLeft[index] = juce::roundToInt(preparedSampleRate * 1.0);
 
@@ -1392,8 +1954,6 @@ void FrankensteinAudioProcessor::finishBlock(juce::AudioBuffer<float>& buffer, i
                     testTonePhase[index] = 0.0;
             }
 
-            // "Own output only" takes the track out of the main mix, so the host does not
-            // hear it twice when both are routed.
             ownOutput[index] = parameterPointers.direct[index]->load() > 0.5f;
         }
     }
@@ -1452,7 +2012,6 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     for (int channel = 0; channel < channelCount; ++channel)
     {
         const auto index = static_cast<size_t>(channel);
-
         if (engineResetRequested[index].exchange(false))
             engines[index].reset();
     }
@@ -1480,8 +2039,6 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     {
         stopVoices(generatedMidi);
 
-        // Nothing is playing, but an echo or reverb may still be ringing out. The effects keep
-        // running on silence until the tails have faded, which also lets the scope settle.
         const auto stoppedFrames = buffer.getNumSamples();
         if (stoppedFrames <= maxBlockFrames)
         {
@@ -1495,7 +2052,7 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     }
 
     const auto sampleCount = buffer.getNumSamples();
-    if (sampleCount > maxBlockFrames)      // far larger than any host sends; stay silent rather than overrun
+    if (sampleCount > maxBlockFrames)
     {
         midiMessages.swapWith(generatedMidi);
         return;
@@ -1513,7 +2070,6 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     const auto framesPerLine = samplesPerQuarter / linesPerQuarter;
     const auto framesPerTick = framesPerLine / static_cast<double>(ft::kTicksPerLine);
 
-    // A time-synced sample reads this every sample, so a tempo change reaches it at once.
     for (auto& engine : engines)
         engine.setTiming(framesPerLine);
     fxFramesPerLine = framesPerLine;
@@ -1531,8 +2087,6 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
 
         for (; sampleIndex < nextBoundary; ++sampleIndex)
         {
-            //  Ticks fire at their exact sample, so arpeggio, slides, retrigger,
-            //  delay and cut are all measured against the line, not the block.
             if (lineActive && tickIndex + 1 < ft::kTicksPerLine
                 && lineClock >= static_cast<double>(tickIndex + 1) * framesPerTick)
             {
@@ -1541,8 +2095,6 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
                     engine.tick(tickIndex);
             }
 
-            // Each track's block is collected first; its EQ and compressor run on the whole
-            // block afterwards, and then the tracks are mixed.
             for (int channel = 0; channel < channelCount; ++channel)
             {
                 const auto index = static_cast<size_t>(channel);
@@ -1566,7 +2118,6 @@ void FrankensteinAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
 
     finishBlock(buffer, sampleCount, master);
 
-    //  Publish what each track is playing for the waveform highlight.
     for (int channel = 0; channel < channelCount; ++channel)
     {
         const auto& voice = engines[static_cast<size_t>(channel)].current();
@@ -1590,14 +2141,10 @@ void FrankensteinAudioProcessor::getStateInformation(juce::MemoryBlock& destinat
 {
     auto state = parameters.copyState();
 
-    // replaceState() leaves the restored TrackerData inside the live tree, so
-    // copyState() carries the OLD one back out. Drop any before adding the
-    // fresh one, or every save after the first reload writes stale data first.
     for (auto old = state.getChildWithName("TrackerData"); old.isValid();
          old = state.getChildWithName("TrackerData"))
         state.removeChild(old, nullptr);
 
-    // The same stale-child problem as above applies to the effects.
     for (auto old = state.getChildWithName("TrackFx"); old.isValid(); old = state.getChildWithName("TrackFx"))
         state.removeChild(old, nullptr);
 
@@ -1608,11 +2155,6 @@ void FrankensteinAudioProcessor::getStateInformation(juce::MemoryBlock& destinat
 
     juce::ValueTree tracker("TrackerData");
 
-    // Only cells that actually hold something are written, each with its own
-    // pattern/track/line. Writing all 16,384 cells as text took long enough
-    // that Bitwig gave up waiting for the state, which is what its "did not
-    // save its state within a reasonable time" message meant. An empty project
-    // now writes nothing at all.
     juce::String encoded;
     int written = 0;
     {
@@ -1690,10 +2232,6 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
     if (!state.isValid())
         return;
 
-    // The parameter tree is found wherever it sits rather than only at the
-    // root. Hosts re-wrap the root on some save paths, and requiring the exact
-    // type there lost the pattern, length, tempo and track levels silently
-    // while the cells below still loaded.
     auto parameterState = state.hasType("FRANKENSTEIN") ? state
                                                         : state.getChildWithName("FRANKENSTEIN");
     auto tracker = state.getChildWithName("TrackerData");
@@ -1705,8 +2243,6 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
 
     if (parameterState.isValid())
     {
-        // Hand the parameters over without the tracker data, so it does not
-        // stay inside the live tree and get written back out stale.
         auto parametersOnly = parameterState.createCopy();
         for (auto old = parametersOnly.getChildWithName("TrackerData"); old.isValid();
              old = parametersOnly.getChildWithName("TrackerData"))
@@ -1714,28 +2250,29 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
         for (auto old = parametersOnly.getChildWithName("TrackFx"); old.isValid();
              old = parametersOnly.getChildWithName("TrackFx"))
             parametersOnly.removeChild(old, nullptr);
+        gPushingParameters = true;
         parameters.replaceState(parametersOnly);
+        gPushingParameters = false;
     }
 
-    // Each track's EQ and compressor. A project saved before they existed has none, which
-    // means every track starts flat and off.
     for (int channel = 0; channel < channelCount; ++channel)
     {
         fx::TrackFxSettings loaded;
         if (effects.isValid())
-            fx::fromString(effects.getProperty("t" + juce::String(channel)).toString().toStdString(), loaded);
-        setTrackFx(channel, loaded);
+        {
+            if (fx::fromString(effects.getProperty("t" + juce::String(channel)).toString().toStdString(), loaded))
+                setTrackFx(channel, loaded);
+        }
+        fxParamDirty[static_cast<size_t>(channel)].store(true, std::memory_order_release);
     }
 
     if (!tracker.isValid())
+    {
+        if (onStateRestored)
+            onStateRestored();
         return;
+    }
 
-    // The cells are loaded only when the incoming state actually has some. An
-    // empty string means the host saved from an instance with no pattern in it,
-    // and clearing the bank then would throw away what is loaded and put
-    // nothing back. This guard covers the cells ONLY - the track settings below
-    // must always be restored, which is why this is a nested block and not an
-    // early return from the function.
     const auto encoded = tracker.getProperty("cells").toString();
     if (encoded.isNotEmpty())
     {
@@ -1785,11 +2322,6 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
         if (!track.hasType("Track"))
             continue;
 
-        // The channel is taken from the property when it is a sane integer,
-        // and otherwise from the node's position. Hosts do not always hand the
-        // property back as an int, and requiring it here silently dropped the
-        // whole track - which is why the sample and its settings came back
-        // empty while the notes, stored as one string, survived.
         auto channel = index;
         if (const auto storedIndex = track.getProperty("index");
             storedIndex.isInt() || storedIndex.isDouble())
@@ -1812,7 +2344,7 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
         settings.loopSlices = static_cast<bool>(track.getProperty("loopSlices"));
         settings.tuneSemitones = static_cast<int>(track.getProperty("tuneSemitones"));
         settings.tuneCents = static_cast<int>(track.getProperty("tuneCents"));
-        settings.timeMode = static_cast<int>(track.getProperty("timeMode"));      // missing in old projects: 0
+        settings.timeMode = static_cast<int>(track.getProperty("timeMode"));
         settings.fitLines = static_cast<int>(track.getProperty("fitLines"));
         settings.sampleBpm = static_cast<float>(static_cast<double>(track.getProperty("sampleBpm")));
 
@@ -1832,16 +2364,8 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
             samplePaths[static_cast<size_t>(channel)] = path;
         }
 
-        // The saved settings go in first, whatever happens to the audio file.
-        // They describe the sample that was in the project, so they must
-        // survive even when the file behind them cannot be found - otherwise
-        // LOOP SLICE, the trim, the gain and the tune are all lost on a reopen
-        // and there is nothing to restore them from.
         setSampleSettings(channel, settings);
 
-        // The audio itself is a best-effort upgrade on top of those settings.
-        // loadSample(..., false) leaves the settings alone, so a project whose
-        // file has moved keeps its setup and simply reports the audio missing.
         if (path.isNotEmpty())
         {
             const juce::File file(path);
@@ -1849,6 +2373,7 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
             {
                 juce::String error;
                 loadSample(channel, file, error, false);
+                setSampleSettings(channel, settings);
             }
             else
             {
@@ -1857,10 +2382,6 @@ void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeI
         }
     }
 
-    // The state is in. Tell the editor, which re-reads every control through
-    // one path. This is what makes the UI agree with the project: before, the
-    // editor read its values at construction, before the host had restored
-    // anything, and never looked again.
     if (onStateRestored)
         onStateRestored();
 }
@@ -1869,3 +2390,4 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new FrankensteinAudioProcessor();
 }
+```

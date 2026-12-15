@@ -8,9 +8,6 @@
 #include "Processor.h"
 #include "Shared.h"
 
-//  The editor for one track's EQ and multiband compressor (see TrackFx.h). It opens over the
-//  lower part of the window. Every track keeps its own settings; this panel shows and edits
-//  the settings of the track it is pointed at.
 class FxPanel final : public juce::Component, private juce::Timer
 {
 public:
@@ -24,10 +21,7 @@ public:
         const char* suffix;
     };
 
-    //  Points the panel at a track and loads that track's settings into the controls.
     void setTrack(int newTrack);
-
-    //  Reads the current track's settings again (after a project was loaded, say).
     void reload() { setTrack(track); }
     int getTrack() const { return track; }
 
@@ -44,7 +38,7 @@ private:
     void timerCallback() override;
 
     void showPage(int newPage);
-    void commit(bool refresh = true);       // sanitise, hand to the processor, refresh the controls
+    void commit(bool refresh = true);
     double sampleRate() const;
     void refreshControls();
     void refreshLabels();
@@ -65,17 +59,22 @@ private:
     juce::TextButton closeButton { "CLOSE" };
 
     juce::Label bandLabel, freqLabel, gainLabel, qLabel;
-    juce::Slider freqSlider, gainSlider, qSlider;
+    WheelSlider freqSlider, gainSlider, qSlider;
+
+    // Highpass / Lowpass filters
+    juce::TextButton hpfOnButton { "HPF" };
+    juce::TextButton lpfOnButton { "LPF" };
+    juce::Label hpfFreqLabel, hpfQLabel, lpfFreqLabel, lpfQLabel;
+    WheelSlider hpfFreqSlider, hpfQSlider, lpfFreqSlider, lpfQSlider;
 
     std::array<juce::Label, fx::kCrossovers> crossoverLabels;
-    std::array<juce::Slider, fx::kCrossovers> crossoverSliders;
+    std::array<WheelSlider, fx::kCrossovers> crossoverSliders;
 
-    static constexpr int paramsPerBand = 5;     // threshold, ratio, attack, release, makeup
+    static constexpr int paramsPerBand = 5;
     std::array<std::array<juce::Label, paramsPerBand>, fx::kCompBands> compLabels;
-    std::array<std::array<juce::Slider, paramsPerBand>, fx::kCompBands> compSliders;
+    std::array<std::array<WheelSlider, paramsPerBand>, fx::kCompBands> compSliders;
     std::array<juce::TextButton, fx::kCompBands> bypassButtons;
 
-    //  Page 2: saturation, echo and reverb.
     int page = 0;
     juce::TextButton eqPageButton { "EQ + COMPRESSOR" };
     juce::TextButton fxPageButton { "SATURATION, ECHO, REVERB" };
@@ -91,7 +90,7 @@ private:
     juce::TextButton echoSyncButton { "SYNC TO LINES" };
     juce::TextButton echoPingPongButton { "PING-PONG" };
     static constexpr int effectParams = 5;
-    std::array<juce::Slider, effectParams> satSliders, echoSliders, reverbSliders;
+    std::array<WheelSlider, effectParams> satSliders, echoSliders, reverbSliders;
     std::array<juce::Label, effectParams> satLabels, echoLabels, reverbLabels;
     std::array<juce::Rectangle<int>, 3> effectHeaders;
     juce::Rectangle<int> orderNoteArea;

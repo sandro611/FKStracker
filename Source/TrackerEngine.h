@@ -4,27 +4,6 @@
 //
 //  The sample/effects engine, written without any JUCE types so it can be
 //  compiled and tested on its own (see Tests/engine_test.cpp).
-//
-//  Model
-//  -----
-//  * One TrackEngine per track. A track is MONOPHONIC: a new note fades the
-//    previous one out (the "ghost" voice) and takes over, like a classic
-//    tracker channel.
-//  * Time inside a line is measured in 6 TICKS. Tick effects (arpeggio, slides,
-//    retrigger, delay, cut) run on ticks; roll and the LFOs run per sample.
-//  * EVERY effect belongs to the note it is written next to. Nothing is
-//    remembered by the track: a new note always starts clean (no stretch, not
-//    reversed, full level, centred), then takes only the command on its own row.
-//  * Some effects are PER ROW (vibrato, tremolo, arpeggio, slides, retrigger)
-//    and stop on the next row; the pitch/volume they moved stays with the note.
-//  * Stretch, reverse, level and pan stay with their note until it ends.
-//  * A command on a row WITHOUT a note acts on the note that is still playing,
-//    and ends with that note.
-//
-//  Time stretching is Paul's Extreme Sound Stretch: take a window of the
-//  sample, keep the magnitudes of its spectrum, throw the phases away, resynth
-//  with overlap-add, and move the window through the sample far more slowly
-//  than the output advances.
 
 #include <algorithm>
 #include <array>
@@ -38,13 +17,12 @@ constexpr int kTicksPerLine  = 6;
 constexpr int kMaxSlicePoints = 33;
 constexpr double kLinesPerBeat = 4.0;   // matches the processor: 4 lines per quarter note
 
-//  Command numbers. The first seven match the original six-effect engine, so
-//  saved projects and pattern files keep their meaning. Processor.h repeats
-//  these numbers and Processor.cpp static_asserts that they agree.
+//  Command numbers. Processor.h repeats these numbers and Processor.cpp
+//  static_asserts that they agree.
 enum CommandId
 {
     kNone = 0,
-    kPitchSlide,      // 1  B xy  glide to the next note on the track, x speed
+    kExtend,          // 1  X xy  override slice count (1, 2, 4, 8, 16, 32) for this note only
     kVibrato,         // 2  4 xy  x speed, y depth
     kArpeggio,        // 3  0 xy  root, +x, +y semitones on successive ticks
     kRoll,            // 4  E xy  x repeats per row, for y rows
@@ -64,15 +42,11 @@ enum CommandId
     kNumCommands
 };
 
-//  The four optional extra values a command can carry beyond its x and y.
-//  What they mean depends on the command (see the table in README.md).
 struct CommandExtras
 {
     int e1 = 0, e2 = 0, e3 = 0, e4 = 0;
 };
 
-//  tanh for the master soft clipper: a rational approximation that is within 1e-4 of
-//  std::tanh and several times cheaper (it runs for every output sample).
 inline float fastTanh(float x)
 {
     if (x > 4.97f)
@@ -93,16 +67,13 @@ struct SampleSource
     double sampleRate = 44100.0;
 };
 
-//  ------------------------------------------------------------------------
-//  FFT tables, built once and shared by every stretcher (read-only after).
-//  ------------------------------------------------------------------------
 class StretchTables
 {
 public:
     static constexpr int kMinLog2 = 11;   // 2048
     static constexpr int kMaxLog2 = 15;   // 32768
     static constexpr int kNumSizes = kMaxLog2 - kMinLog2 + 1;
-    static constexpr int kPhaseSteps = 4096;      // random phases are picked from this many angles
+    static constexpr int kPhaseSteps = 4096;
 
     struct Size
     {
@@ -205,13 +176,9 @@ inline void fftTransform(const StretchTables::Size& t, float* re, float* im, boo
     }
 }
 
-//  ------------------------------------------------------------------------
-//  The stretcher. Streams stereo output one sample at a time.
-//  ------------------------------------------------------------------------
 class Stretcher
 {
 public:
-    //  Called from prepareToPlay, never from the audio thread.
     void allocate()
     {
         const size_t maxN = static_cast<size_t>(1) << StretchTables::kMaxLog2;
@@ -256,7 +223,7 @@ public:
         for (size_t c = 0; c < 2; ++c)
             std::fill(tail[c].begin(), tail[c].begin() + half, 0.0f);
 
-        outIndex = half;          // forces the first hop
+        outIndex = half;
         exhausted = false;
         finished = false;
         running = true;
@@ -274,14 +241,10 @@ public:
     void setReverse(bool r) { reverse = r; }
     void setBlur(float amount) { blur = std::clamp(amount, 0.0f, 1.0f); }
     void setMono(float amount) { mono = std::clamp(amount, 0.0f, 1.0f); }
-
-    //  Moves where the next window reads from (a position in the sample, in frames).
     void seek(double position) { pos = position; }
-
     bool isRunning() const { return running; }
     bool isFinished() const { return finished; }
 
-    //  Middle of the window the stretcher is currently drawing from.
     double currentPosition() const
     {
         const double centre = pos + (reverse ? -1.0 : 1.0) * half * rate;
@@ -306,8 +269,6 @@ public:
             finished = true;
     }
 
-    //  Measured against white noise in the test: with sine windows the random
-    //  phase overlap-add comes out at 1/sqrt(2) of the input power.
     static constexpr float kOutputGain = 1.41421356f;
 
 private:
@@ -319,9 +280,6 @@ private:
         return seed;
     }
 
-    //  Reads one windowed frame from the sample into both channels. The read position moves
-    //  by a fixed step per output sample, so it is advanced by addition and wrapped with a
-    //  compare instead of calling fmod for every sample.
     void fillWindows(float* left, float* right, bool& inside)
     {
         const double dir = reverse ? -1.0 : 1.0;
@@ -370,8 +328,6 @@ private:
         }
     }
 
-    //  Box-filters a magnitude spectrum (radius grows with the square of the blur amount),
-    //  then rescales so the energy stays what it was.
     void blurMagnitudes(float* m)
     {
         const int count = half + 1;
@@ -400,16 +356,12 @@ private:
             m[k] = out[k] * scale;
     }
 
-    //  One hop. Left and right share their FFTs: the two channels are packed into one
-    //  complex signal (left real, right imaginary), transformed once, pulled apart again by
-    //  symmetry, given random phases, put back together and transformed once more. Two FFTs
-    //  per hop instead of four.
     void generateHop()
     {
         bool inside = false;
         const float* w = size->window.data();
-        float* A = re[0].data();      // real part: left
-        float* B = im[0].data();      // imaginary part: right
+        float* A = re[0].data();
+        float* B = im[0].data();
         float* magL = mag.data();
         float* magR = magRight.data();
 
@@ -420,9 +372,9 @@ private:
         for (int k = 0; k <= half; ++k)
         {
             const float zr = A[k], zi = B[k];
-            const float cr = A[(n - k) & mask], ci = B[(n - k) & mask];     // Z[n-k]
-            const float lr = 0.5f * (zr + cr), li = 0.5f * (zi - ci);       // left  = (Z[k] + conj Z[n-k]) / 2
-            const float rr = 0.5f * (zi + ci), ri = 0.5f * (cr - zr);       // right = (Z[k] - conj Z[n-k]) / 2i
+            const float cr = A[(n - k) & mask], ci = B[(n - k) & mask];
+            const float lr = 0.5f * (zr + cr), li = 0.5f * (zi - ci);
+            const float rr = 0.5f * (zi + ci), ri = 0.5f * (cr - zr);
             magL[k] = std::sqrt(lr * lr + li * li);
             magR[k] = std::sqrt(rr * rr + ri * ri);
         }
@@ -433,8 +385,6 @@ private:
             blurMagnitudes(magR);
         }
 
-        //  Left picks fresh random phases. Right starts from the same ones and drifts away
-        //  from them by (1 - mono): mono 1 = identical, 0 = independent.
         const float wide = 1.0f - mono;
         const float* cosTable = tables->phaseCos.data();
         const float* sinTable = tables->phaseSin.data();
@@ -455,7 +405,6 @@ private:
             const float lr = magL[k] * cosTable[angleL], li = magL[k] * sinTable[angleL];
             const float rr = magR[k] * cosTable[angleR], ri = magR[k] * sinTable[angleR];
 
-            // W = L + iR, with both L and R conjugate-symmetric.
             A[k] = lr - ri;
             B[k] = li + rr;
             A[n - k] = lr + ri;
@@ -509,19 +458,6 @@ private:
     std::vector<double> prefix;
 };
 
-//  ------------------------------------------------------------------------
-//  The warper: changes tempo and pitch separately.
-//
-//  Stage one is WSOLA, a time-domain stretcher. It lays short overlapping grains
-//  of the sample end to end, moving the read position through the sample at the
-//  speed you want, and nudges each grain a little so its waveform lines up with
-//  the one before (found by correlation). That keeps drums and loops tight, and
-//  it is transparent when the speed is unchanged.
-//
-//  Stage two resamples the stretched signal. The pitch change lives here, and
-//  stage one is told to read the source slower or faster to make up for it, so
-//  the two together give the tempo you asked for at the pitch you asked for.
-//  ------------------------------------------------------------------------
 class Warper
 {
 public:
@@ -567,9 +503,6 @@ public:
     bool isFinished() const { return finished; }
     double position() const { return nominal; }
 
-    //  rate  = how many stage-one samples one output sample consumes (the pitch ratio,
-    //          including the sample-rate difference).
-    //  speed = how many source frames each stage-one sample advances through the sample.
     void render(float& l, float& r, double rate, double speed)
     {
         if (finished || !isAllocated())
@@ -611,7 +544,6 @@ private:
         return ((c3 * f + c2) * f + c1) * f + y1;
     }
 
-    //  An index into the sample. Outside the region is silence, or wraps if looping.
     bool resolve(long& index) const
     {
         if (loop)
@@ -633,16 +565,11 @@ private:
         return 0.5f * (src.left[index] + src.right[index]);
     }
 
-    //  Where, near `nominalIndex`, does the sample best continue the waveform that
-    //  was already playing (the part of the previous grain starting at `target`)?
     long findBestStart(long nominalIndex, long target) const
     {
         constexpr int refCount = kHop / 4;
         std::array<float, refCount> ref {};
 
-        //  Every index the search can touch. When all of them lie inside the region (the
-        //  usual case away from the loop point) they are read straight from the arrays;
-        //  otherwise through monoAt, which wraps or returns silence.
         const long reach = 4L * (refCount - 1);
         const long lowest = std::min(nominalIndex - 512, target) - (dir < 0 ? reach : 0);
         const long highest = std::max(nominalIndex + 512, target) + (dir > 0 ? reach : 0);
@@ -717,7 +644,6 @@ private:
                 r = src.right[index];
             }
 
-            //  The very first grain keeps its start untouched, so a note begins with its attack.
             const float w = (first && i < kHop) ? 1.0f : window[static_cast<size_t>(i)];
             grain[0][static_cast<size_t>(i)] = l * w;
             grain[1][static_cast<size_t>(i)] = r * w;
@@ -762,46 +688,41 @@ private:
     std::array<std::vector<float>, 2> ring, tail, grain;
 };
 
-//  ------------------------------------------------------------------------
-//  Everything a note needs, gathered by the processor when a line begins.
-//  ------------------------------------------------------------------------
 struct NoteParams
 {
     SampleSource src;
-    int regionStart = 0, regionEnd = 0;     // trim region (fades are measured against it)
-    int sliceStart = 0, sliceEnd = 0;       // the slice this note plays
+    int regionStart = 0, regionEnd = 0;
+    int sliceStart = 0, sliceEnd = 0;
     float gain = 1.0f, fadeIn = 0.0f, fadeOut = 0.0f, velocity = 1.0f;
     bool loop = true, reverse = false;
-    double pitchSemis = 0.0;                // semitones relative to the sample's own pitch
+    double pitchSemis = 0.0;
     int startTick = 0;
-    double startFraction = 0.0;             // 9xy sample offset into the slice
-    int timeMode = 0;                       // 0 original speed (pitch changes tempo), 1 keep tempo, 2 fit to lines
-    int fitLines = 16;                      // time mode 2: lines the whole sample region lasts
-    double sampleBpm = 0.0;                 // time mode 1: tempo the sample was made at (0 = play at its own speed)
+    double startFraction = 0.0;
+    int timeMode = 0;
+    int fitLines = 16;
+    double sampleBpm = 0.0;
     double hostSampleRate = 44100.0;
     std::array<float, kMaxSlicePoints> slicePoints {};
     int slicePointCount = 2;
 };
 
-//  The settings the NEXT note will start with. Rebuilt from scratch for every
-//  note, so nothing carries over from one note to the next.
 struct StretchSettings
 {
-    int amount = 0;           // 0 off, 1..254 amount, 255 freeze
-    int window = 3;           // 0..4
-    float position = 0.0f;    // 0..1 where in the slice the stretch reads from (0 = natural)
-    float blur = 0.0f;        // 0..1 smears the spectrum
-    float mono = 0.0f;        // 0..1 how alike the left and right phases are (0 = full width)
+    int amount = 0;
+    int window = 3;
+    float position = 0.0f;
+    float blur = 0.0f;
+    float mono = 0.0f;
 };
 
 struct TrackState
 {
-    StretchSettings stretch;  // S / W
-    bool reverse = false;     // F
-    float level = 1.0f;       // L
+    StretchSettings stretch;
+    bool reverse = false;
+    float level = 1.0f;
     float panL = 1.0f, panR = 1.0f;
 
-    void setPan(float pan)    // -1 .. +1, equal power, centre = unity
+    void setPan(float pan)
     {
         const float p = std::clamp(pan, -1.0f, 1.0f);
         const float angle = (p + 1.0f) * 0.78539816f;
@@ -815,9 +736,6 @@ inline double stretchFactorFor(int value)
     return std::exp2(static_cast<double>(value) / 20.0);
 }
 
-//  ------------------------------------------------------------------------
-//  One sounding note.
-//  ------------------------------------------------------------------------
 class Voice
 {
 public:
@@ -880,7 +798,6 @@ public:
             setStretch(ts.stretch, true);
     }
 
-    //  Clears what lasts one row. Pitch and volume that effects already moved stay.
     void beginRow()
     {
         if (!active)
@@ -964,20 +881,11 @@ public:
         }
     }
 
-    void applyCommand(int command, int x, int y, const CommandExtras& ex, double lineFrames,
-                      double glideTargetSemis, bool hasGlideTarget)
+    void applyCommand(int command, int x, int y, const CommandExtras& ex, double lineFrames)
     {
         const int v = (x << 4) | y;
         switch (command)
         {
-            case kPitchSlide:
-                if (hasGlideTarget)
-                {
-                    glideActive = true;
-                    glideTarget = glideTargetSemis;
-                    glideStep = (x + 1) * 0.25;
-                }
-                break;
             case kVibrato:
                 vibSpeed = x;
                 vibDepth = y;
@@ -1048,20 +956,6 @@ public:
         if (t > 0)
         {
             pitch += slidePerTick;
-            if (glideActive)
-            {
-                const double d = glideTarget - pitch;
-                if (std::fabs(d) <= glideStep)
-                {
-                    pitch = glideTarget;
-                    glideActive = false;
-                }
-                else
-                {
-                    pitch += d > 0.0 ? glideStep : -glideStep;
-                }
-            }
-
             if (retrigEvery > 0 && t % retrigEvery == 0)
                 retrigger();
         }
@@ -1094,7 +988,6 @@ public:
                 vibPhase -= 6.283185307179586;
         }
 
-        //  exp2 is the dearest thing here, and the pitch usually sits still between ticks.
         if (semis != lastSemis)
         {
             lastSemis = semis;
@@ -1120,7 +1013,6 @@ public:
                 rollHit();
             }
 
-            //  Gate: each hit sounds for a share of its slot, then closes quickly.
             if (rollGate > 0.0)
             {
                 const float target = rollCounter < rollEveryFrames * rollGate ? 1.0f : 0.0f;
@@ -1171,7 +1063,6 @@ public:
         return (wTarget > 0.5f && st.isRunning()) ? st.currentPosition() : pos;
     }
 
-    //  Slice index and 0..1 position inside it, for the waveform highlight.
     void readout(int& slice, float& within) const
     {
         const double length = static_cast<double>(std::max(1, np.regionEnd - np.regionStart));
@@ -1200,7 +1091,6 @@ private:
         vibSpeed = vibDepth = 0;
         tremSpeed = tremDepth = 0;
         slidePerTick = 0.0;
-        glideActive = false;
         retrigEvery = 0;
         retrigDecay = 1.0f;
     }
@@ -1235,7 +1125,6 @@ private:
         gateEnv = 1.0f;
     }
 
-    //  One repeat of a roll: restart the note, then step volume and pitch.
     void rollHit()
     {
         retrigger();
@@ -1262,7 +1151,6 @@ private:
         warp.start(np.src, np.sliceStart, np.sliceEnd, loop, backwards, from);
     }
 
-    //  Level of the trim fades at a position in the sample.
     float trimFade(int idx) const
     {
         float fade = 1.0f;
@@ -1275,10 +1163,8 @@ private:
         return fade;
     }
 
-    //  Plays the sample at the tempo the project asks for, whatever the pitch.
     void renderWarp(float& l, float& r)
     {
-        //  t = how many source frames the sample should advance per output frame.
         double t;
         if (np.timeMode == 2)
         {
@@ -1356,8 +1242,7 @@ private:
     float level = 1.0f, panL = 1.0f, panR = 1.0f;
 
     int arpX = 0, arpY = 0, vibSpeed = 0, vibDepth = 0, tremSpeed = 0, tremDepth = 0;
-    double slidePerTick = 0.0, glideTarget = 0.0, glideStep = 0.0, vibPhase = 0.0, tremPhase = 0.0;
-    bool glideActive = false;
+    double slidePerTick = 0.0, vibPhase = 0.0, tremPhase = 0.0;
     int retrigEvery = 0;
     float retrigDecay = 1.0f, retrigGain = 1.0f;
     double rollEveryFrames = 0.0, rollCounter = 0.0, rollGate = 0.0, rollPitchOffset = 0.0;
@@ -1366,9 +1251,6 @@ private:
     float stretchBlur = 0.0f, stretchMono = 0.0f;
 };
 
-//  ------------------------------------------------------------------------
-//  One track: persistent state, the sounding voice and the one fading out.
-//  ------------------------------------------------------------------------
 class TrackEngine
 {
 public:
@@ -1398,7 +1280,6 @@ public:
         ts = TrackState();
     }
 
-    //  Tells both voices how long a line is right now, so a time-synced sample follows tempo changes.
     void setTiming(double framesPerLine)
     {
         for (auto& v : voices)
@@ -1410,16 +1291,13 @@ public:
         current().beginRelease(128);
     }
 
-    //  One row for this track. `hasNote` says whether `params` holds a new note.
     void processRow(bool hasNote, NoteParams params, int command, int x, int y, const CommandExtras& ex,
-                    double framesPerLine, double glideTargetSemis, bool hasGlideTarget)
+                    double framesPerLine, double /*unused1*/ = 0.0, bool /*unused2*/ = false)
     {
         const int v = (x << 4) | y;
         current().beginRow();
         volumeSlide = 0.0f;
 
-        //  A new note starts from a clean slate. This is what keeps one note's
-        //  effect from leaking into the next one.
         if (hasNote)
             ts = TrackState();
 
@@ -1457,7 +1335,6 @@ public:
         if (!voice.active)
             return;
 
-        //  On a line with no note the command changes the note that is sounding.
         if (!hasNote)
         {
             switch (command)
@@ -1473,7 +1350,7 @@ public:
         if (command == kVolumeSlide)
             volumeSlide = static_cast<float>(x - y) / 64.0f;
 
-        voice.applyCommand(command, x, y, ex, framesPerLine, glideTargetSemis, hasGlideTarget);
+        voice.applyCommand(command, x, y, ex, framesPerLine);
     }
 
     void tick(int t)

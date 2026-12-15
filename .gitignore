@@ -1,6 +1,7 @@
-build/
-.build/
-*.vst3
-*.user
-CMakeUserPresets.json
 .vs/
+x64/
+Builds/
+build/
+*.user
+*.suo
+*.vcxproj.filters

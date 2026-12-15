@@ -2,22 +2,8 @@
 
 //  TrackFx.h
 //
-//  A graphic EQ followed by a multiband compressor, one set per track. It is separate
-//  from the sample engine in TrackerEngine.h: the engine makes a track's sound, this
-//  shapes it afterwards. Every track has its own TrackFxSettings, nothing is shared.
-//
-//  Like the engine it uses no JUCE types, so it is tested on its own (Tests/fx_test.cpp).
-//
-//  EQ: eight bands. The first is a low shelf, the last a high shelf, the six between are
-//  peaking bands. Each has a frequency, a gain and a Q.
-//
-//  After those come three more effects, in this order: saturation, then (after the
-//  compressor) echo and reverb. Each has its own on switch and wet/dry mix.
-//
-//  Compressor: four bands split by three Linkwitz-Riley (4th order) crossovers. Their
-//  outputs add back up to the original (the earlier bands are run through matching
-//  all-pass filters so the phase lines up). Each band compresses on its own, with the
-//  left and right channels linked so the stereo image does not move.
+//  Highpass / lowpass filters, 8-band graphic EQ, saturation, 4-band compressor,
+//  echo and reverb, one set per track.
 
 #include <algorithm>
 #include <array>
@@ -45,6 +31,13 @@ inline BandType eqBandType(int band)
     return band == 0 ? BandType::LowShelf : (band == kEqBands - 1 ? BandType::HighShelf : BandType::Peak);
 }
 
+struct FilterSettings
+{
+    bool on = false;
+    float freq = 80.0f;
+    float q = 0.707f;
+};
+
 struct EqBand
 {
     float freq = 1000.0f;
@@ -65,39 +58,41 @@ struct CompBand
 struct SatSettings
 {
     bool on = false;
-    float drive = 6.0f;         // dB of gain into the shaper
-    float warmth = 0.0f;        // 0..100: leans the curve to one side, which adds even harmonics
-    float tone = 12000.0f;      // Hz, low-pass after the shaper
-    float mix = 100.0f;         // % wet
-    float output = 0.0f;        // dB
+    float drive = 6.0f;
+    float warmth = 0.0f;
+    float tone = 12000.0f;
+    float mix = 100.0f;
+    float output = 0.0f;
 };
 
 struct EchoSettings
 {
     bool on = false;
-    bool sync = true;           // time from the line length instead of milliseconds
+    bool sync = true;
     float timeMs = 350.0f;
-    int lines = 3;              // when synced: the delay lasts this many lines
-    float feedback = 40.0f;     // %
-    float tone = 6000.0f;       // Hz, low-pass in the feedback path so repeats get darker
+    int lines = 3;
+    float feedback = 40.0f;
+    float tone = 6000.0f;
     bool pingPong = true;
-    float mix = 30.0f;          // % wet
+    float mix = 30.0f;
 };
 
 struct ReverbSettings
 {
     bool on = false;
-    float size = 50.0f;         // % (room size / decay length)
-    float damping = 50.0f;      // % (how fast the highs die away)
-    float preDelay = 10.0f;     // ms
-    float width = 100.0f;       // % stereo spread of the tail
-    float mix = 25.0f;          // % wet
+    float size = 50.0f;
+    float damping = 50.0f;
+    float preDelay = 10.0f;
+    float width = 100.0f;
+    float mix = 25.0f;
 };
 
 struct TrackFxSettings
 {
     bool eqOn = true;
     bool compOn = false;
+    FilterSettings hpf { false, 80.0f, 0.707f };
+    FilterSettings lpf { false, 12000.0f, 0.707f };
     std::array<EqBand, kEqBands> eq;
     std::array<float, kCrossovers> crossover { 120.0f, 1000.0f, 6000.0f };
     std::array<CompBand, kCompBands> comp;
@@ -106,6 +101,12 @@ struct TrackFxSettings
     ReverbSettings reverb;
 
     TrackFxSettings() { resetEq(); }
+
+    void resetFilters()
+    {
+        hpf = { false, 80.0f, 0.707f };
+        lpf = { false, 12000.0f, 0.707f };
+    }
 
     void resetEq()
     {
@@ -126,7 +127,9 @@ struct TrackFxSettings
             band = CompBand();
     }
 
-    //  Anything the EQ would actually change?
+    bool hpfActive() const { return hpf.on; }
+    bool lpfActive() const { return lpf.on; }
+
     bool eqActive() const
     {
         if (!eqOn)
@@ -149,9 +152,13 @@ struct TrackFxSettings
     bool echoActive() const { return echo.on; }
     bool reverbActive() const { return reverb.on; }
 
-    //  Puts every value inside its allowed range.
     void sanitize()
     {
+        hpf.freq = std::clamp(hpf.freq, kMinFreq, kMaxFreq);
+        hpf.q = std::clamp(hpf.q, 0.3f, 10.0f);
+        lpf.freq = std::clamp(lpf.freq, kMinFreq, kMaxFreq);
+        lpf.q = std::clamp(lpf.q, 0.3f, 10.0f);
+
         for (auto& band : eq)
         {
             band.freq = std::clamp(band.freq, kMinFreq, kMaxFreq);
@@ -195,14 +202,11 @@ struct TrackFxSettings
     }
 };
 
-//  ---- Saving -----------------------------------------------------------------------------
-//  One line of text per track. The locale is fixed so a decimal comma can never creep in.
-
 inline std::string toString(const TrackFxSettings& s)
 {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "2 " << (s.eqOn ? 1 : 0) << ' ' << (s.compOn ? 1 : 0);
+    out << "3 " << (s.eqOn ? 1 : 0) << ' ' << (s.compOn ? 1 : 0);
     for (const auto& b : s.eq)
         out << ' ' << b.freq << ' ' << b.gain << ' ' << b.q;
     for (const auto f : s.crossover)
@@ -214,6 +218,8 @@ inline std::string toString(const TrackFxSettings& s)
         << s.echo.feedback << ' ' << s.echo.tone << ' ' << (s.echo.pingPong ? 1 : 0) << ' ' << s.echo.mix;
     out << ' ' << (s.reverb.on ? 1 : 0) << ' ' << s.reverb.size << ' ' << s.reverb.damping << ' ' << s.reverb.preDelay << ' '
         << s.reverb.width << ' ' << s.reverb.mix;
+    out << ' ' << (s.hpf.on ? 1 : 0) << ' ' << s.hpf.freq << ' ' << s.hpf.q
+        << ' ' << (s.lpf.on ? 1 : 0) << ' ' << s.lpf.freq << ' ' << s.lpf.q;
     return out.str();
 }
 
@@ -223,7 +229,7 @@ inline bool fromString(const std::string& text, TrackFxSettings& s)
     in.imbue(std::locale::classic());
 
     int version = 0, eqOn = 0, compOn = 0;
-    if (!(in >> version >> eqOn >> compOn) || (version != 1 && version != 2))
+    if (!(in >> version >> eqOn >> compOn) || (version < 1 || version > 3))
         return false;
 
     TrackFxSettings loaded;
@@ -243,7 +249,6 @@ inline bool fromString(const std::string& text, TrackFxSettings& s)
         b.bypass = bypass != 0;
     }
 
-    // Version 1 (saved before the saturation, echo and reverb existed) ends here.
     if (version >= 2)
     {
         int satOn = 0, echoOn = 0, echoSync = 0, pingPong = 0, reverbOn = 0;
@@ -260,12 +265,19 @@ inline bool fromString(const std::string& text, TrackFxSettings& s)
         loaded.reverb.on = reverbOn != 0;
     }
 
+    if (version >= 3)
+    {
+        int hpfOn = 0, lpfOn = 0;
+        if (!(in >> hpfOn >> loaded.hpf.freq >> loaded.hpf.q >> lpfOn >> loaded.lpf.freq >> loaded.lpf.q))
+            return false;
+        loaded.hpf.on = hpfOn != 0;
+        loaded.lpf.on = lpfOn != 0;
+    }
+
     loaded.sanitize();
     s = loaded;
     return true;
 }
-
-//  ---- Filters (RBJ cookbook) ---------------------------------------------------------------
 
 struct BiquadCoeffs
 {
@@ -358,7 +370,6 @@ inline BiquadCoeffs makeEqBand(int band, const EqBand& b, double sampleRate)
     }
 }
 
-//  Magnitude of a biquad at a frequency, in dB. The editor draws the EQ curve with this.
 inline double magnitudeDb(const BiquadCoeffs& c, double sampleRate, double freq)
 {
     const double w = 6.283185307179586 * freq / sampleRate;
@@ -368,7 +379,6 @@ inline double magnitudeDb(const BiquadCoeffs& c, double sampleRate, double freq)
     return 10.0 * std::log10(std::max(1.0e-20, num / std::max(1.0e-20, den)));
 }
 
-//  Response of the whole EQ at a frequency, in dB.
 inline double eqResponseDb(const TrackFxSettings& s, double sampleRate, double freq)
 {
     double total = 0.0;
@@ -378,7 +388,16 @@ inline double eqResponseDb(const TrackFxSettings& s, double sampleRate, double f
     return total;
 }
 
-//  Direct form II transposed, in double so the low crossover stays clean.
+inline double filterResponseDb(const TrackFxSettings& s, double sampleRate, double freq)
+{
+    double total = 0.0;
+    if (s.hpf.on)
+        total += magnitudeDb(makeHighPass(sampleRate, s.hpf.freq, s.hpf.q), sampleRate, freq);
+    if (s.lpf.on)
+        total += magnitudeDb(makeLowPass(sampleRate, s.lpf.freq, s.lpf.q), sampleRate, freq);
+    return total;
+}
+
 struct Biquad
 {
     BiquadCoeffs c;
@@ -396,18 +415,11 @@ struct Biquad
     void reset() { z1 = z2 = 0.0; }
 };
 
-//  ---- Saturation -------------------------------------------------------------------------------
-//
-//  A tanh waveshaper, run at twice the sample rate so the harmonics it makes do not fold
-//  back as aliasing. "Warmth" shifts the curve off-centre, which adds even harmonics; the
-//  DC that causes is removed afterwards. The dry signal is delayed by the oversampling
-//  filters' latency so mixing wet and dry does not comb-filter.
-
 class Saturator
 {
 public:
-    static constexpr int kTaps = 31;                       // odd, windowed-sinc half-band
-    static constexpr int kLatency = kTaps - 1;             // in input samples: the up and down filters, 15 + 15 at 2x
+    static constexpr int kTaps = 31;
+    static constexpr int kLatency = kTaps - 1;
 
     Saturator() { designFilter(); }
 
@@ -441,7 +453,7 @@ public:
         const auto c = makeLowPass(sampleRate, s.tone, 0.70710678118654752);
         for (auto& ch : channels)
             ch.tone.c = c;
-        dcCoef = 1.0 - 6.283185307179586 * 12.0 / sampleRate;       // DC blocker at about 12 Hz
+        dcCoef = 1.0 - 6.283185307179586 * 12.0 / sampleRate;
     }
 
     void process(float* left, float* right, int count)
@@ -451,8 +463,6 @@ public:
     }
 
 private:
-    //  Each history is stored twice, kTaps apart, so the last kTaps samples are always one
-    //  contiguous run and no index ever needs wrapping.
     struct Channel
     {
         std::array<float, 2 * kTaps> upHistory {};
@@ -472,18 +482,17 @@ private:
         for (int k = 0; k < kTaps; ++k)
         {
             const double n = k - centre;
-            const double sinc = n == 0.0 ? 0.5 : std::sin(pi * 0.5 * n) / (pi * n);                    // cutoff a quarter of the doubled rate
+            const double sinc = n == 0.0 ? 0.5 : std::sin(pi * 0.5 * n) / (pi * n);
             const double window = 0.42 - 0.5 * std::cos(2.0 * pi * k / (kTaps - 1)) + 0.08 * std::cos(4.0 * pi * k / (kTaps - 1));
             raw[static_cast<size_t>(k)] = sinc * window;
             sum += raw[static_cast<size_t>(k)];
         }
 
-        // Half the taps of a half-band filter are zero. Keep only the others.
         nonZero = 0;
         evenCount = oddCount = 0;
         for (int k = 0; k < kTaps; ++k)
         {
-            const float tap = static_cast<float>(raw[static_cast<size_t>(k)] / sum);          // unity gain at DC
+            const float tap = static_cast<float>(raw[static_cast<size_t>(k)] / sum);
             if (std::fabs(tap) < 1.0e-7f)
                 continue;
             downTap[static_cast<size_t>(nonZero)] = tap;
@@ -522,10 +531,8 @@ private:
         {
             const float dry = data[i];
 
-            // Up: two output samples per input sample (the zero stuffing is folded into
-            // the two polyphase sums, and the factor of two restores the level).
             push(c.upHistory, c.upPos, dry);
-            const float* up = c.upHistory.data() + (c.upPos + kTaps - 1);        // newest sample; older ones at lower addresses
+            const float* up = c.upHistory.data() + (c.upPos + kTaps - 1);
             float even = 0.0f, odd = 0.0f;
             for (int j = 0; j < evenCount; ++j)
                 even += evenTap[static_cast<size_t>(j)] * up[-evenAge[static_cast<size_t>(j)]];
@@ -535,19 +542,16 @@ private:
             push(c.downHistory, c.downPos, shape(2.0f * even));
             push(c.downHistory, c.downPos, shape(2.0f * odd));
 
-            // Down: low-pass the doubled-rate signal and keep every second sample.
             const float* down = c.downHistory.data() + (c.downPos + kTaps - 1);
             float shaped = 0.0f;
             for (int j = 0; j < nonZero; ++j)
                 shaped += downTap[static_cast<size_t>(j)] * down[-downAge[static_cast<size_t>(j)]];
 
-            // Remove the DC that warmth adds, then darken with the tone control.
             const double dc = static_cast<double>(shaped) - c.dcIn + dcCoef * c.dcOut;
             c.dcIn = shaped;
             c.dcOut = dc;
             const float toned = c.tone.process(static_cast<float>(dc)) * outputGain;
 
-            // The dry signal waits as long as the wet path took.
             push(c.dryHistory, c.dryPos, dry);
             const float delayedDry = c.dryHistory[static_cast<size_t>(c.dryPos + kTaps - 1 - kLatency / 2)];
 
@@ -564,11 +568,6 @@ private:
     float gain = 2.0f, bias = 0.0f, biasOffset = 0.0f, outputGain = 1.0f, wet = 1.0f;
     double dcCoef = 0.999;
 };
-
-//  ---- Echo ---------------------------------------------------------------------------------------
-//
-//  A stereo delay. The time is either in milliseconds or a whole number of tracker lines, so
-//  it stays in step with the tempo. A ping-pong echo bounces between left and right.
 
 class Echo
 {
@@ -593,7 +592,6 @@ public:
 
     void configure(const EchoSettings& s, double framesPerLine)
     {
-        // Switching the echo on starts at its time; only changes made while it runs glide.
         const bool snap = !settings.on || delayNow < 0.0;
         settings = s;
         const double wanted = s.sync ? framesPerLine * s.lines : sampleRate * s.timeMs * 0.001;
@@ -611,7 +609,6 @@ public:
         const auto size = static_cast<long>(left.size());
         for (int i = 0; i < count; ++i)
         {
-            // The delay time glides to a new value, so changing it makes no click.
             delayNow += (target - delayNow) * 0.0004;
 
             const double readAt = static_cast<double>(writePos) - delayNow;
@@ -623,7 +620,6 @@ public:
             const float echoL = left[static_cast<size_t>(index)] * (1.0f - frac) + left[static_cast<size_t>(next)] * frac;
             const float echoR = right[static_cast<size_t>(index)] * (1.0f - frac) + right[static_cast<size_t>(next)] * frac;
 
-            // Feedback gets darker each pass.
             toneL += toneCoef * (echoL - toneL);
             toneR += toneCoef * (echoR - toneR);
 
@@ -653,12 +649,6 @@ private:
     double delayNow = -1.0, target = 4410.0;
     float feedback = 0.4f, wet = 0.3f, toneCoef = 0.5f, toneL = 0.0f, toneR = 0.0f;
 };
-
-//  ---- Reverb ---------------------------------------------------------------------------------------
-//
-//  The classic Schroeder / Freeverb design: eight parallel comb filters with damping feed four
-//  all-pass filters in series, per channel, the right channel's delays spread slightly apart.
-//  A pre-delay in front of it separates the dry sound from the start of the tail.
 
 class Reverb
 {
@@ -697,7 +687,7 @@ public:
 
     void configure(const ReverbSettings& s)
     {
-        feedback = 0.70f + 0.28f * s.size * 0.01f;                    // 0.70 (small) to 0.98 (very long)
+        feedback = 0.70f + 0.28f * s.size * 0.01f;
         damping = 0.05f + 0.85f * s.damping * 0.01f;
         wet = s.mix * 0.01f;
         preDelaySamples = std::clamp(static_cast<int>(sampleRate * s.preDelay * 0.001), 0, static_cast<int>(preDelayLine.size()) - 2);
@@ -789,8 +779,6 @@ private:
     float feedback = 0.84f, damping = 0.5f, wet = 0.25f, wet1 = 1.0f, wet2 = 0.0f;
 };
 
-//  ---- The processor for one track -------------------------------------------------------------
-
 class TrackFx
 {
 public:
@@ -806,6 +794,8 @@ public:
 
     void reset()
     {
+        for (auto& f : hpfFilters) f.reset();
+        for (auto& f : lpfFilters) f.reset();
         for (auto& band : eqFilters)
             for (auto& f : band)
                 f.reset();
@@ -825,11 +815,15 @@ public:
         reverb.reset();
     }
 
-    //  Takes new settings. Filters keep their state, so moving a control does not click.
     void configure(const TrackFxSettings& s)
     {
         settings = s;
         settings.sanitize();
+
+        const auto hc = makeHighPass(sampleRate, settings.hpf.freq, settings.hpf.q);
+        const auto lc = makeLowPass(sampleRate, settings.lpf.freq, settings.lpf.q);
+        hpfFilters[0].c = hpfFilters[1].c = hc;
+        lpfFilters[0].c = lpfFilters[1].c = lc;
 
         for (int i = 0; i < kEqBands; ++i)
         {
@@ -844,7 +838,6 @@ public:
         for (int i = 0; i < kCrossovers; ++i)
             splits[static_cast<size_t>(i)].set(sampleRate, settings.crossover[static_cast<size_t>(i)], q);
 
-        // Band 0 needs the all-pass of splits 1 and 2, band 1 that of split 2.
         for (int ch = 0; ch < 2; ++ch)
         {
             allPass[static_cast<size_t>(ch)][0].c = makeAllPass(sampleRate, settings.crossover[1], q);
@@ -869,7 +862,6 @@ public:
         reverb.configure(settings.reverb);
     }
 
-    //  How long one tracker line is, so a synced echo follows the tempo.
     void setLineLength(double frames)
     {
         if (std::fabs(frames - framesPerLine) > 0.5)
@@ -881,15 +873,32 @@ public:
 
     bool isActive() const
     {
-        return settings.eqActive() || settings.compActive() || settings.satActive()
-               || settings.echoActive() || settings.reverbActive();
+        return settings.hpfActive() || settings.lpfActive() || settings.eqActive()
+               || settings.compActive() || settings.satActive() || settings.echoActive() || settings.reverbActive();
     }
 
-    //  Processes a block in place.
     void process(float* left, float* right, int count)
     {
         for (auto& b : bands)
             b.maxReduction = 0.0f;
+
+        if (settings.hpfActive())
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                left[i] = hpfFilters[0].process(left[i]);
+                right[i] = hpfFilters[1].process(right[i]);
+            }
+        }
+
+        if (settings.lpfActive())
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                left[i] = lpfFilters[0].process(left[i]);
+                right[i] = lpfFilters[1].process(right[i]);
+            }
+        }
 
         if (settings.eqActive())
         {
@@ -924,15 +933,13 @@ public:
             reverb.process(left, right, count);
     }
 
-    //  The most the band turned the level down during the last block, in dB (positive).
     float gainReductionDb(int band) const { return bands[static_cast<size_t>(band)].maxReduction; }
-
     const TrackFxSettings& getSettings() const { return settings; }
 
 private:
     struct Split
     {
-        std::array<std::array<Biquad, 2>, 2> lp, hp;     // [channel][stage]
+        std::array<std::array<Biquad, 2>, 2> lp, hp;
 
         void set(double rate, double freq, double q)
         {
@@ -966,7 +973,6 @@ private:
         bool bypass = false;
     };
 
-    //  Gain for a level, with a soft knee six dB wide. Returns the reduction in dB.
     static float reductionDb(float envelopeDb, float threshold, float slope)
     {
         constexpr float knee = 6.0f;
@@ -1009,8 +1015,6 @@ private:
                 const double coef = level > b.env ? b.attackCoef : b.releaseCoef;
                 b.env = level + coef * (b.env - level);
 
-                // The gain is worked out every fourth sample; the envelope is smooth enough
-                // that this cannot be heard, and it saves most of the logarithms.
                 if ((b.counter++ & 3) == 0)
                 {
                     const float envDb = 20.0f * std::log10(static_cast<float>(b.env) + 1.0e-9f);
@@ -1033,10 +1037,11 @@ private:
 
     double sampleRate = 44100.0;
     TrackFxSettings settings;
-    std::array<std::array<Biquad, 2>, kEqBands> eqFilters;      // [band][channel]
+    std::array<Biquad, 2> hpfFilters, lpfFilters;
+    std::array<std::array<Biquad, 2>, kEqBands> eqFilters;
     std::array<bool, kEqBands> eqBandOn {};
     std::array<Split, kCrossovers> splits;
-    std::array<std::array<Biquad, 3>, 2> allPass;               // [channel][0: f2 and 1: f3 for band 0, 2: f3 for band 1]
+    std::array<std::array<Biquad, 3>, 2> allPass;
     std::array<BandState, kCompBands> bands;
     Saturator saturator;
     Echo echo;
