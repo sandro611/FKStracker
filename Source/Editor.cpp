@@ -688,6 +688,27 @@ void TrackerGrid::paint(juce::Graphics& g)
             }
         }
     }
+
+    // A note being dragged: the cell it came from is dimmed, the cell it would land on is outlined.
+    if (dragActive)
+    {
+        g.setColour(background.withAlpha(0.55f));
+        g.fillRect(cellRect(dragFromLine, dragFromTrack));
+        const auto target = cellRect(dragToLine, dragToTrack).toFloat();
+        g.setColour(accent.withAlpha(0.25f));
+        g.fillRoundedRectangle(target, 3.0f);
+        g.setColour(accent);
+        g.drawRoundedRectangle(target.reduced(0.5f), 3.0f, 1.5f);
+    }
+}
+
+juce::Rectangle<int> TrackerGrid::cellRect(int line, int track) const
+{
+    const auto trackWidth = static_cast<float>(juce::jmax(1, getWidth() - lineNumberWidth))
+                          / static_cast<float>(FrankensteinAudioProcessor::channelCount);
+    return juce::Rectangle<float>(static_cast<float>(lineNumberWidth) + trackWidth * static_cast<float>(track) + 2.0f,
+                                  static_cast<float>(headerHeight + line * rowHeight) + 3.0f,
+                                  trackWidth - 4.0f, static_cast<float>(rowHeight - 6)).toNearestInt();
 }
 
 void TrackerGrid::mouseDown(const juce::MouseEvent& event)
@@ -718,10 +739,94 @@ void TrackerGrid::mouseDown(const juce::MouseEvent& event)
     if (track >= 0)
         selectTrack(track);
 
+    // A left click on a note may turn into a drag (see mouseDrag).
+    dragPending = false;
+    dragActive = false;
+    if (event.mods.isLeftButtonDown() && !event.mods.isPopupMenu() && track >= 0
+        && processor.getCell(processor.getCurrentPattern(), track, line).note >= 0)
+    {
+        dragPending = true;
+        dragFromLine = dragToLine = line;
+        dragFromTrack = dragToTrack = track;
+        beginDragAutoRepeat(40);
+    }
+
     // Clicking a cell hands keyboard focus to the editor, which owns the shortcuts.
     if (auto* editor = findParentComponentOfClass<juce::AudioProcessorEditor>())
         editor->grabKeyboardFocus();
 
+    repaint();
+    if (onCellSelected)
+        onCellSelected(selectedLine, selectedTrack);
+}
+
+void TrackerGrid::mouseDrag(const juce::MouseEvent& event)
+{
+    if (!dragPending && !dragActive)
+        return;
+
+    if (!dragActive)
+    {
+        if (event.getDistanceFromDragStart() < 5)
+            return;
+        dragActive = true;
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+    }
+
+    dragCopy = event.mods.isCtrlDown() || event.mods.isCommandDown();
+
+    // Near the top or bottom edge of the window, keep scrolling so any line can be reached.
+    if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+        viewport->autoScroll(event.getEventRelativeTo(viewport).x, event.getEventRelativeTo(viewport).y, 24, 12);
+
+    const auto trackWidth = static_cast<float>(juce::jmax(1, getWidth() - lineNumberWidth))
+                          / static_cast<float>(FrankensteinAudioProcessor::channelCount);
+    const auto position = event.getPosition();
+    dragToLine = juce::jlimit(0, processor.getPatternLength() - 1,
+                              position.y < headerHeight ? 0 : (position.y - headerHeight) / rowHeight);
+    dragToTrack = juce::jlimit(0, FrankensteinAudioProcessor::channelCount - 1,
+                               static_cast<int>(std::floor(static_cast<float>(position.x - lineNumberWidth) / trackWidth)));
+
+    if (onStatus)
+        onStatus(dragCopy ? "COPY NOTE   release on a line to copy it there"
+                          : "MOVE NOTE   release on a line to move it there   (hold Ctrl to copy)");
+    repaint();
+}
+
+void TrackerGrid::mouseUp(const juce::MouseEvent&)
+{
+    const auto wasDragging = dragActive;
+    dragPending = false;
+    dragActive = false;
+    setMouseCursor(juce::MouseCursor::NormalCursor);
+
+    if (!wasDragging)
+        return;
+
+    if (dragToLine == dragFromLine && dragToTrack == dragFromTrack)
+    {
+        repaint();
+        return;
+    }
+
+    const auto pattern = processor.getCurrentPattern();
+    auto cell = processor.getCell(pattern, dragFromTrack, dragFromLine);
+    if (cell.note < 0)
+    {
+        repaint();
+        return;
+    }
+
+    // The slice number means "slice n of this track's sample", so keep it inside the target track.
+    cell.slice = juce::jlimit(0, juce::jmax(0, processor.getSliceCount(dragToTrack) - 1), cell.slice);
+
+    // The effect belongs to its note, so the whole cell travels with it.
+    processor.setCell(pattern, dragToTrack, dragToLine, cell);
+    if (!dragCopy)
+        processor.setCell(pattern, dragFromTrack, dragFromLine, {});
+
+    selectedLine = dragToLine;
+    selectTrack(dragToTrack);
     repaint();
     if (onCellSelected)
         onCellSelected(selectedLine, selectedTrack);
@@ -1356,7 +1461,7 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     fitAutoButton.setColour(juce::TextButton::buttonColourId, panelRaised);
     fitAutoButton.setColour(juce::TextButton::textColourOffId, textColour);
     addAndMakeVisible(fitAutoButton);
-    setupLabel(hotkeyLabel, "KEYS   quick effects: 1 or X extend, 2 vibrato, 3 arp, 4 roll, 5 delay, 6 cut, 7 stretch, 8 retrigger, 9 reverse, U slide up, N slide down, T tremolo, A volume slide, P pan, O offset, W window, L level (hold the key + wheel over a cell, wheel button = next value)   Enter write   Del delete note   Ctrl+C / Ctrl+V copy / paste   Wheel scroll   Ctrl+Wheel slice");
+    setupLabel(hotkeyLabel, "KEYS   quick effects: 1 or X extend, 2 vibrato, 3 arp, 4 roll, 5 delay, 6 cut, 7 stretch, 8 retrigger, 9 reverse, U slide up, N slide down, T tremolo, A volume slide, P pan, O offset, W window, L level (hold the key + wheel over a cell, wheel button = next value)   Enter write   Drag a note to move it (Ctrl: copy)   Del delete note   Ctrl+C / Ctrl+V copy / paste   Wheel scroll   Ctrl+Wheel slice");
     defaultFooter = "CLICK: highlight line    DOUBLE CLICK: write / clear note    WHEEL: scroll    SHIFT + WHEEL: transpose    CTRL + WHEEL: slice    "
                     "HOLD 1-9 + WHEEL: edit effect    + WHEEL BUTTON: next parameter    RIGHT CLICK: clear cell";
     setupLabel(footerLabel, defaultFooter);

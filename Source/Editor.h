@@ -32,6 +32,8 @@ public:
     void paint(juce::Graphics& graphics) override;
     void resized() override {}
     void mouseDown(const juce::MouseEvent& event) override;
+    void mouseDrag(const juce::MouseEvent& event) override;
+    void mouseUp(const juce::MouseEvent& event) override;
     void mouseDoubleClick(const juce::MouseEvent& event) override;
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
 
@@ -63,6 +65,13 @@ private:
     static constexpr int rowHeight = 24;
 
     bool hitTestCell(juce::Point<int> position, int& line, int& track) const;
+
+    //  Note dragging: left-drag a note to any line (and any track). Ctrl copies instead of moving.
+    juce::Rectangle<int> cellRect(int line, int track) const;
+    bool dragPending = false;
+    bool dragActive = false;
+    bool dragCopy = false;
+    int dragFromLine = -1, dragFromTrack = -1, dragToLine = -1, dragToTrack = -1;
 
     FrankensteinAudioProcessor& processor;
     int inputNote = 60;

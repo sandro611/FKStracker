@@ -365,3 +365,7 @@ button steps to the next value). **1** or **X** Extend, **2** vibrato, **3** arp
 
 **Extend** changes the slice count for that note only (1, 2, 4, 8, 16 or 32), whatever the
 sampler's slice count is.
+
+## Moving notes
+
+Left-click a note and drag it to any line or track. The note takes its effect with it, and the cell it left is cleared. Hold **Ctrl** while dropping to copy it instead. The grid scrolls when you drag near the top or bottom edge.
