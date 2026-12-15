@@ -485,7 +485,8 @@ void TrackerGrid::copyPatternToPattern(int fromPattern, int toPattern)
     const auto length = processor.getPatternLength();
 
     // Every track and line is copied, clearing lines the source leaves empty so
-    // the target becomes an exact copy rather than a merge.
+    // the target becomes an exact copy rather than a merge. One undo step.
+    processor.beginUndoGroup();
     for (int track = 0; track < FrankensteinAudioProcessor::channelCount; ++track)
     {
         for (int line = 0; line < length; ++line)
@@ -496,6 +497,7 @@ void TrackerGrid::copyPatternToPattern(int fromPattern, int toPattern)
         for (int line = length; line < FrankensteinAudioProcessor::lineCount; ++line)
             processor.setCell(toPattern, track, line, {});
     }
+    processor.endUndoGroup();
 
     repaint();
 }
@@ -821,9 +823,11 @@ void TrackerGrid::mouseUp(const juce::MouseEvent&)
     cell.slice = juce::jlimit(0, juce::jmax(0, processor.getSliceCount(dragToTrack) - 1), cell.slice);
 
     // The effect belongs to its note, so the whole cell travels with it.
+    processor.beginUndoGroup();
     processor.setCell(pattern, dragToTrack, dragToLine, cell);
     if (!dragCopy)
         processor.setCell(pattern, dragFromTrack, dragFromLine, {});
+    processor.endUndoGroup();
 
     selectedLine = dragToLine;
     selectTrack(dragToTrack);
@@ -1315,7 +1319,7 @@ void SampleWaveformView::timerCallback()
 
 //==============================================================================
 FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinAudioProcessor& processorToUse)
-    : AudioProcessorEditor(&processorToUse), processor(processorToUse), grid(processorToUse), waveform(processorToUse), scope(processorToUse), fxPanel(processorToUse)
+    : AudioProcessorEditor(&processorToUse), processor(processorToUse), grid(processorToUse), waveform(processorToUse), scope(processorToUse), lineLcd(processorToUse), fxPanel(processorToUse)
 {
     // Every control is built from the original palette, then the saved theme is
     // applied at the end. That way a theme is always worked out from the base
@@ -1461,7 +1465,7 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     fitAutoButton.setColour(juce::TextButton::buttonColourId, panelRaised);
     fitAutoButton.setColour(juce::TextButton::textColourOffId, textColour);
     addAndMakeVisible(fitAutoButton);
-    setupLabel(hotkeyLabel, "KEYS   quick effects: 1 or X extend, 2 vibrato, 3 arp, 4 roll, 5 delay, 6 cut, 7 stretch, 8 retrigger, 9 reverse, U slide up, N slide down, T tremolo, A volume slide, P pan, O offset, W window, L level (hold the key + wheel over a cell, wheel button = next value)   Enter write   Drag a note to move it (Ctrl: copy)   Del delete note   Ctrl+C / Ctrl+V copy / paste   Wheel scroll   Ctrl+Wheel slice");
+    setupLabel(hotkeyLabel, "KEYS   quick effects: 1 or X extend, 2 vibrato, 3 arp, 4 roll, 5 delay, 6 cut, 7 stretch, 8 retrigger, 9 reverse, U slide up, N slide down, T tremolo, A volume slide, P pan, O offset, W window, L level (hold the key + wheel over a cell, wheel button = next value)   Enter write   Drag a note to move it (Ctrl: copy)   Ctrl+Z undo (15 steps)   Ctrl+Y redo   Del delete note   Ctrl+C / Ctrl+V copy / paste   Wheel scroll   Ctrl+Wheel slice");
     defaultFooter = "CLICK: highlight line    DOUBLE CLICK: write / clear note    WHEEL: scroll    SHIFT + WHEEL: transpose    CTRL + WHEEL: slice    "
                     "HOLD 1-9 + WHEEL: edit effect    + WHEEL BUTTON: next parameter    RIGHT CLICK: clear cell";
     setupLabel(footerLabel, defaultFooter);
@@ -1670,6 +1674,19 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     copyPatternButton.setColour(juce::TextButton::textColourOffId, textColour);
     copyPatternButton.setTooltip("Replace the target pattern with a copy of the source");
     addAndMakeVisible(copyPatternButton);
+
+    for (auto* button : { &undoButton, &redoButton })
+    {
+        button->setColour(juce::TextButton::buttonColourId, panelRaised);
+        button->setColour(juce::TextButton::textColourOffId, textColour);
+        addAndMakeVisible(*button);
+    }
+    undoButton.setTooltip("Undo the last pattern edit (Ctrl+Z), up to 15 steps");
+    redoButton.setTooltip("Redo (Ctrl+Y)");
+    undoButton.onClick = [this] { performUndo(false); };
+    redoButton.onClick = [this] { performUndo(true); };
+
+    addAndMakeVisible(lineLcd);
 
     trackerViewport.setViewedComponent(&grid, false);
     trackerViewport.setScrollBarsShown(true, false);
@@ -2858,6 +2875,12 @@ bool FrankensteinAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
 
         if (code == 'V' || code == 'v')
             return grid.pasteToSelectedCell();
+
+        if (code == 'Z' || code == 'z')
+            return performUndo(key.getModifiers().isShiftDown());
+
+        if (code == 'Y' || code == 'y')
+            return performUndo(true);
     }
 
     //  1-9 and the effect letters pick a command and write it to the line; hold the key and
@@ -2980,6 +3003,7 @@ void FrankensteinAudioProcessorEditor::resized()
     velocityLabel.setBounds(866, 64, 100, 12);
     velocitySlider.setBounds(866, 80, 92, 24);
     clearButton.setBounds(getWidth() - 156, 78, 134, 28);
+    lineLcd.setBounds(getWidth() - 292, 67, 126, 56);
 
     trackLabel.setBounds(left, 122, 100, 12);
     selectedTrackBox.setBounds(left, 138, 96, 28);
@@ -3044,6 +3068,8 @@ void FrankensteinAudioProcessorEditor::resized()
     copyFromBox.setBounds(left + 116, 358, 70, 24);
     copyToBox.setBounds(left + 194, 358, 70, 24);
     copyPatternButton.setBounds(left + 272, 357, 132, 26);
+    undoButton.setBounds(left + 416, 357, 72, 26);
+    redoButton.setBounds(left + 496, 357, 72, 26);
 
     editSectionLabel.setBounds(26, 398, getWidth() - 56, 13);
 
@@ -3097,4 +3123,136 @@ void FrankensteinAudioProcessorEditor::resized()
     trackerViewport.setBounds(viewportX, gridTop, viewportWidth, juce::jmax(160, getHeight() - gridTop - 32));
     grid.setSize(viewportWidth, 31 + FrankensteinAudioProcessor::lineCount * 24);
     footerLabel.setBounds(left, getHeight() - 24, getWidth() - 44, 18);
+}
+
+
+//  ---- Undo --------------------------------------------------------------------------------
+
+bool FrankensteinAudioProcessorEditor::performUndo(bool redo)
+{
+    int pattern = 0;
+    const auto done = redo ? processor.redo(pattern) : processor.undo(pattern);
+    if (!done)
+    {
+        showFooterMessage(redo ? "NOTHING TO REDO" : "NOTHING TO UNDO");
+        return true;
+    }
+
+    // Show the pattern that changed.
+    if (patternBox.getSelectedId() != pattern + 1)
+        patternBox.setSelectedId(pattern + 1, juce::sendNotificationSync);
+
+    grid.repaint();
+    refreshClipButtons();
+    refreshCellSelection(grid.getSelectedLine(), grid.getSelectedTrack());
+    showFooterMessage(redo ? "REDO" : "UNDO");
+    return true;
+}
+
+//  ---- LCD line counter ---------------------------------------------------------------------
+
+namespace
+{
+    //  Seven segments a..g as bits 0..6.
+    constexpr int kDigitSegments[10] { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+
+    void drawSevenSegment(juce::Graphics& g, juce::Rectangle<float> area, int mask, juce::Colour on, juce::Colour off)
+    {
+        const auto thickness = juce::jmax(2.5f, area.getWidth() * 0.18f);
+        const auto half = thickness * 0.5f;
+
+        const auto segment = [&](float cx, float cy, bool horizontal, float length, bool lit)
+        {
+            const auto l = length * 0.5f;
+            juce::Path p;
+            if (horizontal)
+            {
+                p.startNewSubPath(cx - l, cy);
+                p.lineTo(cx - l + half, cy - half);
+                p.lineTo(cx + l - half, cy - half);
+                p.lineTo(cx + l, cy);
+                p.lineTo(cx + l - half, cy + half);
+                p.lineTo(cx - l + half, cy + half);
+            }
+            else
+            {
+                p.startNewSubPath(cx, cy - l);
+                p.lineTo(cx + half, cy - l + half);
+                p.lineTo(cx + half, cy + l - half);
+                p.lineTo(cx, cy + l);
+                p.lineTo(cx - half, cy + l - half);
+                p.lineTo(cx - half, cy - l + half);
+            }
+            p.closeSubPath();
+            g.setColour(lit ? on : off);
+            g.fillPath(p);
+        };
+
+        const auto x0 = area.getX() + half;
+        const auto x1 = area.getRight() - half;
+        const auto y0 = area.getY() + half;
+        const auto y1 = area.getBottom() - half;
+        const auto ym = area.getCentreY();
+        const auto cx = area.getCentreX();
+        const auto horizontalLength = (x1 - x0) - 1.5f;
+        const auto verticalLength = (ym - y0) - 1.5f;
+
+        segment(cx, y0, true, horizontalLength, (mask & 1) != 0);                 // a  top
+        segment(x1, (y0 + ym) * 0.5f, false, verticalLength, (mask & 2) != 0);    // b  top right
+        segment(x1, (ym + y1) * 0.5f, false, verticalLength, (mask & 4) != 0);    // c  bottom right
+        segment(cx, y1, true, horizontalLength, (mask & 8) != 0);                 // d  bottom
+        segment(x0, (ym + y1) * 0.5f, false, verticalLength, (mask & 16) != 0);   // e  bottom left
+        segment(x0, (y0 + ym) * 0.5f, false, verticalLength, (mask & 32) != 0);   // f  top left
+        segment(cx, ym, true, horizontalLength, (mask & 64) != 0);                // g  middle
+    }
+}
+
+PlayLineLcd::PlayLineLcd(FrankensteinAudioProcessor& processorToUse) : processor(processorToUse)
+{
+    setInterceptsMouseClicks(false, false);
+    startTimerHz(30);
+}
+
+void PlayLineLcd::timerCallback()
+{
+    const auto line = processor.getPlayingLine();
+    const auto length = processor.getPatternLength();
+    if (line != shownLine || length != shownLength)
+    {
+        shownLine = line;
+        shownLength = length;
+        repaint();
+    }
+}
+
+void PlayLineLcd::paint(juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    g.setColour(background);
+    g.fillRoundedRectangle(bounds, 4.0f);
+    g.setColour(lineColour);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
+
+    g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
+    g.setColour(dimText);
+    g.drawText("LINE", 9, 4, 50, 11, juce::Justification::centredLeft, false);
+    g.drawText("OF " + juce::String(shownLength).paddedLeft('0', 3), getWidth() - 59, 4, 50, 11,
+               juce::Justification::centredRight, false);
+
+    const auto stopped = shownLine < 0;
+    const auto value = juce::jlimit(0, 999, shownLine + 1);
+    const int digits[3] { value / 100 % 10, value / 10 % 10, value % 10 };
+
+    const auto on = accent;
+    const auto off = accent.withAlpha(0.09f);
+
+    constexpr float gap = 8.0f;
+    const auto area = juce::Rectangle<float>(10.0f, 19.0f, bounds.getWidth() - 20.0f, bounds.getHeight() - 26.0f);
+    const auto digitWidth = (area.getWidth() - gap * 2.0f) / 3.0f;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto cell = juce::Rectangle<float>(area.getX() + static_cast<float>(i) * (digitWidth + gap), area.getY(),
+                                                 digitWidth, area.getHeight());
+        drawSevenSegment(g, cell, stopped ? 0x40 : kDigitSegments[digits[i]], on, off);
+    }
 }

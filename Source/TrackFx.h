@@ -91,6 +91,7 @@ struct TrackFxSettings
 {
     bool eqOn = true;
     bool compOn = false;
+    bool mono = false;          // fold the track's output to mono (after all effects)
     FilterSettings hpf { false, 80.0f, 0.707f };
     FilterSettings lpf { false, 12000.0f, 0.707f };
     std::array<EqBand, kEqBands> eq;
@@ -127,6 +128,7 @@ struct TrackFxSettings
             band = CompBand();
     }
 
+    bool monoActive() const { return mono; }
     bool hpfActive() const { return hpf.on; }
     bool lpfActive() const { return lpf.on; }
 
@@ -206,7 +208,7 @@ inline std::string toString(const TrackFxSettings& s)
 {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "3 " << (s.eqOn ? 1 : 0) << ' ' << (s.compOn ? 1 : 0);
+    out << "4 " << (s.eqOn ? 1 : 0) << ' ' << (s.compOn ? 1 : 0);
     for (const auto& b : s.eq)
         out << ' ' << b.freq << ' ' << b.gain << ' ' << b.q;
     for (const auto f : s.crossover)
@@ -220,6 +222,7 @@ inline std::string toString(const TrackFxSettings& s)
         << s.reverb.width << ' ' << s.reverb.mix;
     out << ' ' << (s.hpf.on ? 1 : 0) << ' ' << s.hpf.freq << ' ' << s.hpf.q
         << ' ' << (s.lpf.on ? 1 : 0) << ' ' << s.lpf.freq << ' ' << s.lpf.q;
+    out << ' ' << (s.mono ? 1 : 0);
     return out.str();
 }
 
@@ -229,7 +232,7 @@ inline bool fromString(const std::string& text, TrackFxSettings& s)
     in.imbue(std::locale::classic());
 
     int version = 0, eqOn = 0, compOn = 0;
-    if (!(in >> version >> eqOn >> compOn) || (version < 1 || version > 3))
+    if (!(in >> version >> eqOn >> compOn) || (version < 1 || version > 4))
         return false;
 
     TrackFxSettings loaded;
@@ -272,6 +275,14 @@ inline bool fromString(const std::string& text, TrackFxSettings& s)
             return false;
         loaded.hpf.on = hpfOn != 0;
         loaded.lpf.on = lpfOn != 0;
+    }
+
+    if (version >= 4)
+    {
+        int monoOn = 0;
+        if (!(in >> monoOn))
+            return false;
+        loaded.mono = monoOn != 0;
     }
 
     loaded.sanitize();
@@ -873,7 +884,7 @@ public:
 
     bool isActive() const
     {
-        return settings.hpfActive() || settings.lpfActive() || settings.eqActive()
+        return settings.monoActive() || settings.hpfActive() || settings.lpfActive() || settings.eqActive()
                || settings.compActive() || settings.satActive() || settings.echoActive() || settings.reverbActive();
     }
 
@@ -931,6 +942,17 @@ public:
 
         if (settings.reverbActive())
             reverb.process(left, right, count);
+
+        // Mono: both sides carry the average, so the track sits in the middle.
+        if (settings.monoActive())
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                const auto m = 0.5f * (left[i] + right[i]);
+                left[i] = m;
+                right[i] = m;
+            }
+        }
     }
 
     float gainReductionDb(int band) const { return bands[static_cast<size_t>(band)].maxReduction; }

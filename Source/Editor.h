@@ -172,6 +172,24 @@ private:
     std::array<float, snapshotSize> snapshot {};
 };
 
+//  An LCD-style counter (seven-segment digits) that shows the line being played and counts up
+//  as the pattern runs.
+class PlayLineLcd final : public juce::Component, private juce::Timer
+{
+public:
+    explicit PlayLineLcd(FrankensteinAudioProcessor& processorToUse);
+    ~PlayLineLcd() override { stopTimer(); }
+
+    void paint(juce::Graphics& graphics) override;
+
+private:
+    void timerCallback() override;
+
+    FrankensteinAudioProcessor& processor;
+    int shownLine = -2;
+    int shownLength = -1;
+};
+
 class FrankensteinAudioProcessorEditor final : public juce::AudioProcessorEditor,
                                                public juce::FileDragAndDropTarget
 {
@@ -221,6 +239,7 @@ private:
     void commitCommand();
     void updateTimeControls();
     void applyAlwaysOnTop();
+    bool performUndo(bool redo);
     void captureBaseColours();
 
 public:
@@ -242,6 +261,7 @@ private:
     juce::Viewport trackerViewport;
     SampleWaveformView waveform;
     OscilloscopeView scope;
+    PlayLineLcd lineLcd;
     FxPanel fxPanel;
     juce::TextButton fxButton { "TRACK FX" };
     std::unique_ptr<juce::FileChooser> fileChooser;
@@ -307,6 +327,8 @@ private:
     juce::ComboBox copyFromBox;
     juce::ComboBox copyToBox;
     juce::TextButton copyPatternButton { "COPY" };
+    juce::TextButton undoButton { "UNDO" };
+    juce::TextButton redoButton { "REDO" };
 
     juce::Label brandLabel;
     juce::Label subtitleLabel;

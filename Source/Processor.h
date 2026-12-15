@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <mutex>
 #include <memory>
 #include <vector>
@@ -103,7 +104,7 @@ public:
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-    const juce::String getName() const override { return "FrankensteinTracker2"; }
+    const juce::String getName() const override { return "FKStracker"; }
     bool acceptsMidi() const override { return true; }      // incoming notes are ignored; some hosts want an instrument to have MIDI in
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
@@ -128,6 +129,16 @@ public:
 
     void setCell(int pattern, int channel, int line, Cell cell);
     void clearCurrentPattern();
+
+    //  Undo / redo of pattern edits (notes and their effects): the last 15 steps.
+    //  A group makes several setCell calls count as one step (copy pattern, moving a note).
+    static constexpr int undoLimit = 15;
+    void beginUndoGroup();
+    void endUndoGroup();
+    bool undo(int& patternChanged);
+    bool redo(int& patternChanged);
+    bool canUndo() const { return !undoSteps.empty(); }
+    bool canRedo() const { return !redoSteps.empty(); }
     int getCurrentPattern() const;
     int getPatternLength() const;
     int getPlayingLine() const { return playingLine.load(std::memory_order_relaxed); }
@@ -247,6 +258,21 @@ private:
 
     mutable juce::SpinLock patternLock;
     PatternBank patternBank {};
+
+    struct UndoStep
+    {
+        int pattern = 0;
+        std::shared_ptr<Pattern> data;
+    };
+    std::deque<UndoStep> undoSteps, redoSteps;       // message thread only
+    int undoGroupDepth = 0;
+    std::vector<int> undoGroupPatterns;
+    int lastEditPattern = -1, lastEditChannel = -1, lastEditLine = -1;
+    juce::uint32 lastEditTime = 0;
+    std::shared_ptr<Pattern> snapshotPattern(int pattern) const;
+    void recordUndo(int pattern);
+    void noteEditForUndo(int pattern, int channel, int line);
+    void clearUndoHistory();
     ft::StretchTables stretchTables;
     std::array<ft::TrackEngine, channelCount> engines;
     double lineClock = 0.0;
@@ -274,6 +300,7 @@ private:
 
     struct TrackFxParamPointers
     {
+        std::atomic<float>* mono = nullptr;
         std::atomic<float>* hpfOn = nullptr;
         std::atomic<float>* hpfFreq = nullptr;
         std::atomic<float>* hpfQ = nullptr;

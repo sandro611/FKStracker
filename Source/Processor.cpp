@@ -205,6 +205,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout FrankensteinAudioProcessor::
         layout.push_back(std::make_unique<AudioParameterChoice>(ParameterID { trkParamId(channel, "slices"), 1 },
                                                                 tName + " Slice Count", makeSliceChoiceNames(), 4));
 
+        // Mono / stereo output of the track
+        layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "mono"), 1 },
+                                                              tName + " Mono", false));
+
         // HPF / LPF filters
         layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "hpfOn"), 1 },
                                                               tName + " HPF On", false));
@@ -328,6 +332,7 @@ void FrankensteinAudioProcessor::cacheParameterPointers()
         sp.slices = parameters.getRawParameterValue(trkParamId(channel, "slices"));
 
         auto& fp = cache.fx[index];
+        fp.mono = parameters.getRawParameterValue(trkParamId(channel, "mono"));
         fp.hpfOn = parameters.getRawParameterValue(trkParamId(channel, "hpfOn"));
         fp.hpfFreq = parameters.getRawParameterValue(trkParamId(channel, "hpfFreq"));
         fp.hpfQ = parameters.getRawParameterValue(trkParamId(channel, "hpfQ"));
@@ -400,7 +405,7 @@ void FrankensteinAudioProcessor::registerParameterListeners()
                                "loop", "reverse", "normalize", "timeMode", "fitLines", "sampleBpm", "slices" })
             add(trkParamId(channel, s));
 
-        for (const auto* s : { "hpfOn", "hpfFreq", "hpfQ", "lpfOn", "lpfFreq", "lpfQ", "eqOn", "compOn",
+        for (const auto* s : { "mono", "hpfOn", "hpfFreq", "hpfQ", "lpfOn", "lpfFreq", "lpfQ", "eqOn", "compOn",
                                "xover1", "xover2", "xover3",
                                "satOn", "satDrive", "satWarmth", "satTone", "satMix", "satOutput",
                                "echoOn", "echoSync", "echoTime", "echoLines", "echoFeedback", "echoTone", "echoPingPong", "echoMix",
@@ -558,6 +563,7 @@ fx::TrackFxSettings FrankensteinAudioProcessor::readTrackFxFromParameters(int ch
     const auto& fp = parameterPointers.fx[index];
     fx::TrackFxSettings s;
 
+    s.mono = fp.mono->load() > 0.5f;
     s.hpf.on = fp.hpfOn->load() > 0.5f;
     s.hpf.freq = fp.hpfFreq->load();
     s.hpf.q = fp.hpfQ->load();
@@ -620,6 +626,7 @@ void FrankensteinAudioProcessor::pushTrackFxToParameters(int channel, const fx::
 {
     gPushingParameters = true;
 
+    setParamPlain(parameters, trkParamId(channel, "mono"), s.mono ? 1.0f : 0.0f);
     setParamPlain(parameters, trkParamId(channel, "hpfOn"), s.hpf.on ? 1.0f : 0.0f);
     setParamPlain(parameters, trkParamId(channel, "hpfFreq"), s.hpf.freq);
     setParamPlain(parameters, trkParamId(channel, "hpfQ"), s.hpf.q);
@@ -911,13 +918,121 @@ void FrankensteinAudioProcessor::setCell(int pattern, int channel, int line, Cel
     cell.command.extra3 = juce::jlimit(-127, 127, cell.command.extra3);
     cell.command.extra4 = juce::jlimit(-127, 127, cell.command.extra4);
 
+    noteEditForUndo(pattern, channel, line);
+
     const juce::SpinLock::ScopedLockType lock(patternLock);
     patternBank[static_cast<size_t>(pattern)][static_cast<size_t>(channel)][static_cast<size_t>(line)] = cell;
+}
+
+std::shared_ptr<FrankensteinAudioProcessor::Pattern> FrankensteinAudioProcessor::snapshotPattern(int pattern) const
+{
+    auto copy = std::make_shared<Pattern>();
+    const juce::SpinLock::ScopedLockType lock(patternLock);
+    *copy = patternBank[static_cast<size_t>(juce::jlimit(0, patternCount - 1, pattern))];
+    return copy;
+}
+
+void FrankensteinAudioProcessor::recordUndo(int pattern)
+{
+    undoSteps.push_back({ pattern, snapshotPattern(pattern) });
+    while (static_cast<int>(undoSteps.size()) > undoLimit)
+        undoSteps.pop_front();
+    redoSteps.clear();
+}
+
+void FrankensteinAudioProcessor::noteEditForUndo(int pattern, int channel, int line)
+{
+    if (undoGroupDepth > 0)
+    {
+        if (std::find(undoGroupPatterns.begin(), undoGroupPatterns.end(), pattern) == undoGroupPatterns.end())
+        {
+            undoGroupPatterns.push_back(pattern);
+            recordUndo(pattern);
+        }
+        return;
+    }
+
+    // Repeated edits of one cell in quick succession (turning the wheel on it) are one step.
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto sameCell = pattern == lastEditPattern && channel == lastEditChannel && line == lastEditLine
+                          && now - lastEditTime < 800;
+    lastEditPattern = pattern;
+    lastEditChannel = channel;
+    lastEditLine = line;
+    lastEditTime = now;
+    if (!sameCell)
+        recordUndo(pattern);
+}
+
+void FrankensteinAudioProcessor::beginUndoGroup()
+{
+    if (undoGroupDepth++ == 0)
+        undoGroupPatterns.clear();
+}
+
+void FrankensteinAudioProcessor::endUndoGroup()
+{
+    if (undoGroupDepth > 0 && --undoGroupDepth == 0)
+    {
+        undoGroupPatterns.clear();
+        lastEditPattern = -1;
+    }
+}
+
+void FrankensteinAudioProcessor::clearUndoHistory()
+{
+    undoSteps.clear();
+    redoSteps.clear();
+    undoGroupDepth = 0;
+    undoGroupPatterns.clear();
+    lastEditPattern = -1;
+}
+
+bool FrankensteinAudioProcessor::undo(int& patternChanged)
+{
+    if (undoSteps.empty())
+        return false;
+    auto step = undoSteps.back();
+    undoSteps.pop_back();
+
+    redoSteps.push_back({ step.pattern, snapshotPattern(step.pattern) });
+    while (static_cast<int>(redoSteps.size()) > undoLimit)
+        redoSteps.pop_front();
+
+    {
+        const juce::SpinLock::ScopedLockType lock(patternLock);
+        patternBank[static_cast<size_t>(step.pattern)] = *step.data;
+    }
+    lastEditPattern = -1;
+    patternChanged = step.pattern;
+    return true;
+}
+
+bool FrankensteinAudioProcessor::redo(int& patternChanged)
+{
+    if (redoSteps.empty())
+        return false;
+    auto step = redoSteps.back();
+    redoSteps.pop_back();
+
+    undoSteps.push_back({ step.pattern, snapshotPattern(step.pattern) });
+    while (static_cast<int>(undoSteps.size()) > undoLimit)
+        undoSteps.pop_front();
+
+    {
+        const juce::SpinLock::ScopedLockType lock(patternLock);
+        patternBank[static_cast<size_t>(step.pattern)] = *step.data;
+    }
+    lastEditPattern = -1;
+    patternChanged = step.pattern;
+    return true;
 }
 
 void FrankensteinAudioProcessor::clearCurrentPattern()
 {
     const auto pattern = getCurrentPattern();
+    if (undoGroupDepth == 0)
+        recordUndo(pattern);
     const juce::SpinLock::ScopedLockType lock(patternLock);
     for (auto& track : patternBank[static_cast<size_t>(pattern)])
         for (auto& cell : track)
@@ -1423,6 +1538,8 @@ bool FrankensteinAudioProcessor::loadPatternFromFile(const juce::File& file, juc
         else if (line.startsWith("track="))
             trackLines.add(line.fromFirstOccurrenceOf("track=", false, false));
     }
+
+    clearUndoHistory();   // loading a pattern file replaces everything
 
     {
         const juce::SpinLock::ScopedLockType lock(patternLock);
@@ -2227,6 +2344,7 @@ void FrankensteinAudioProcessor::getStateInformation(juce::MemoryBlock& destinat
 
 void FrankensteinAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    clearUndoHistory();
     auto state = juce::ValueTree::readFromData(data, static_cast<size_t>(sizeInBytes));
     if (!state.isValid())
         return;

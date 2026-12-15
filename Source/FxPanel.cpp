@@ -457,6 +457,11 @@ FxPanel::FxPanel(FrankensteinAudioProcessor& processorToUse) : processor(process
         }
     };
 
+    styleFxButton(monoButton, true);
+    monoButton.setTooltip("Stereo / mono output of this track: in mono both sides carry the average of left and right, after all effects");
+    addAndMakeVisible(monoButton);
+    monoButton.onClick = [this] { if (!updating) { current.mono = monoButton.getToggleState(); commit(); } };
+
     styleFxButton(testToneButton, false);
     testToneButton.setTooltip("Plays a one-second tone on this track's own output only, to check the routing in your DAW");
     testToneButton.onClick = [this] { processor.requestOutputTest(track); };
@@ -624,6 +629,8 @@ void FxPanel::refreshControls()
 
     trackBox.setSelectedId(track + 1, juce::dontSendNotification);
     eqOnButton.setToggleState(current.eqOn, juce::dontSendNotification);
+    monoButton.setToggleState(current.mono, juce::dontSendNotification);
+    monoButton.setButtonText(current.mono ? "MONO" : "STEREO");
     compOnButton.setToggleState(current.compOn, juce::dontSendNotification);
 
     const auto& band = current.eq[static_cast<size_t>(graph->selectedBand)];
@@ -835,6 +842,8 @@ void FxPanel::resized()
     fxPageButton.setBounds(top.removeFromLeft(210));
     top.removeFromLeft(14);
     ownOutputButton.setBounds(top.removeFromLeft(120));
+    top.removeFromLeft(8);
+    monoButton.setBounds(top.removeFromLeft(88));
     closeButton.setBounds(top.removeFromRight(84));
 
     // The second row holds the switches of the page that is showing.

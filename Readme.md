@@ -369,3 +369,7 @@ sampler's slice count is.
 ## Moving notes
 
 Left-click a note and drag it to any line or track. The note takes its effect with it, and the cell it left is cleared. Hold **Ctrl** while dropping to copy it instead. The grid scrolls when you drag near the top or bottom edge.
+
+## Undo, mono and the line counter
+
+**Ctrl+Z** undoes pattern edits (notes and effects), up to 15 steps; **Ctrl+Y** (or Ctrl+Shift+Z) redoes. There are also UNDO and REDO buttons beside COPY. In **TRACK FX**, the STEREO / MONO button folds a track's output to mono after all its effects. The LCD counter next to CLEAR PATTERN shows the line being played.
