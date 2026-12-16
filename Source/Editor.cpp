@@ -3095,10 +3095,11 @@ void FrankensteinAudioProcessorEditor::resized()
     copyFromBox.setBounds(left + 116, 358, 70, 24);
     copyToBox.setBounds(left + 194, 358, 70, 24);
     copyPatternButton.setBounds(left + 272, 357, 132, 26);
-    undoButton.setBounds(left + 416, 357, 72, 26);
-    redoButton.setBounds(left + 496, 357, 72, 26);
-    clipModeLabel.setBounds(left + 590, 344, 170, 12);
-    clipModeBox.setBounds(left + 590, 358, 170, 24);
+    // Top bar, in the free space between the title and the buttons at the right.
+    undoButton.setBounds(getWidth() - 490, 10, 76, 24);     // just left of TRACK FX
+    redoButton.setBounds(getWidth() - 406, 10, 76, 24);
+    clipModeLabel.setBounds(250, 10, 78, 24);
+    clipModeBox.setBounds(330, 10, 176, 24);
 
     editSectionLabel.setBounds(26, 398, getWidth() - 56, 13);
 
