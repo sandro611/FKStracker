@@ -1,4 +1,4 @@
-name: Build FrankensteinTracker2 Windows VST3
+name: Build FKStracker Windows VST3
 
 on:
   push:
@@ -37,6 +37,6 @@ jobs:
       - name: Upload VST3
         uses: actions/upload-artifact@v4
         with:
-          name: FrankensteinTracker2-VST3
+          name: FKStracker-VST3
           path: build/**/*.vst3
           if-no-files-found: error
