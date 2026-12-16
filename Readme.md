@@ -377,3 +377,24 @@ Left-click a note and drag it to any line or track. The note takes its effect wi
 ## Clip change and solo
 
 **CLIP CHANGE** (under the clip launcher): *Free* switches clips at once; *Quantized* waits until the clip that is playing has finished. While a quantized change waits, the clip still playing is marked with `>`. The TRACK FX window has a SOLO button for the track it shows.
+
+## Building
+
+GitHub Actions builds the plugin on every push, one workflow per system. Open the Actions tab,
+pick the latest run and download the artifact:
+
+| System | Workflow | Artifact |
+|---|---|---|
+| Windows (x64) | build-windows.yml | FKStracker-VST3 (`FKStracker.vst3`) |
+| macOS (Apple Silicon and Intel) | build-macos.yml | FKStracker-macOS-VST3 (zip) |
+| Linux (x64) | build-linux.yml | FKStracker-Linux-VST3 (tar.gz) |
+
+Install by copying `FKStracker.vst3` to the system's VST3 folder:
+Windows `C:\Program Files\Common Files\VST3`, macOS `/Library/Audio/Plug-Ins/VST3` (or `~/Library/Audio/Plug-Ins/VST3`),
+Linux `~/.vst3`. On macOS, files downloaded from the internet are quarantined; run
+`xattr -cr FKStracker.vst3` once on the unzipped plugin before the first scan.
+
+To build locally: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release`
+(Linux needs JUCE's usual dev packages: ALSA, X11, freetype, fontconfig, GL).
+Tests that need no JUCE: `g++ -std=c++17 -O2 -I Source Tests/fx_test.cpp -o fx_test && ./fx_test`
+(and `engine_test.cpp` the same way).

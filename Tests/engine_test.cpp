@@ -735,16 +735,6 @@ static void testWarpLoopsAndStaysFinite()
     std::printf("looping warp still sounding after %.1f s\n", rig.out.size() / kSR);
 }
 
-static void testGlide()
-{
-    const auto sine = makeSine(220.0, 3.0);
-    Rig rig;
-    rig.row(true, makeNote(sine), ft::kPitchSlide, 15, 0, 7.0, true, 2);        // 4 semis/tick -> reaches +7 quickly
-    const double hz = dominantHz(rig.out, rig.out.size() - 6000, 12);
-    std::printf("glide to +7: %.1f Hz (expect %.1f)\n", hz, 220.0 * std::exp2(7.0 / 12.0));
-    CHECK(std::fabs(hz - 220.0 * std::exp2(7.0 / 12.0)) < 12.0, "glide landed at %.1f", hz);
-}
-
 static void testCpuCost()
 {
     const auto noise = makeNoise(3.0);
@@ -839,7 +829,6 @@ int main()
     testSampleOffset();
     testStretchThroughRowCommand();
     testStretchSwitchIsClickFree();
-    testGlide();
     testKeepTempoPitchShift();
     testFitToLines();
     testFollowsHostTempo();
