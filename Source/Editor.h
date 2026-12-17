@@ -172,6 +172,52 @@ private:
     std::array<float, snapshotSize> snapshot {};
 };
 
+//  The logo, tinted with the theme colour: the white of the artwork becomes the accent and the dark
+//  outlines stay dark shades of it. The tinted copy is rebuilt only when the theme changes.
+class ThemedLogo final : public juce::Component
+{
+public:
+    ThemedLogo() { setInterceptsMouseClicks(false, false); }
+
+    void setImage(const juce::Image& image)
+    {
+        source = image.convertedToFormat(juce::Image::ARGB);
+        tinted = {};
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        if (!source.isValid())
+            return;
+        if (!tinted.isValid() || tintedFor != accent)
+            rebuild();
+        g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+        g.drawImage(tinted, getLocalBounds().toFloat(), juce::RectanglePlacement::centred);
+    }
+
+private:
+    void rebuild()
+    {
+        tintedFor = accent;
+        tinted = source.createCopy();
+        for (int y = 0; y < source.getHeight(); ++y)
+        {
+            for (int x = 0; x < source.getWidth(); ++x)
+            {
+                const auto pixel = source.getPixelAt(x, y);
+                if (pixel.getAlpha() == 0)
+                    continue;
+                tinted.setPixelAt(x, y, accent.withMultipliedBrightness(pixel.getPerceivedBrightness())
+                                              .withAlpha(pixel.getAlpha()));
+            }
+        }
+    }
+
+    juce::Image source, tinted;
+    juce::Colour tintedFor;
+};
+
 //  An LCD-style counter (seven-segment digits) that shows the line being played and counts up
 //  as the pattern runs.
 class PlayLineLcd final : public juce::Component, private juce::Timer
@@ -335,7 +381,7 @@ private:
     juce::TextButton undoButton { "UNDO" };
     juce::TextButton redoButton { "REDO" };
 
-    juce::ImageComponent logoImage;
+    ThemedLogo logoImage;
     juce::Label subtitleLabel;
     juce::Label patternLabel;
     juce::Label clipLabel;
