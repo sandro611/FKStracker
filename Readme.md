@@ -402,3 +402,7 @@ Tests that need no JUCE: `g++ -std=c++17 -O2 -I Source Tests/fx_test.cpp -o fx_t
 ## Pan
 
 TRACK FX has a PAN slider in the top row for the track it shows (double-click for centre). Centre leaves the sound untouched; the pan is constant power and is applied after the effects and the mono fold. In the main window the small squares under each track are now marked **M** (mute) and **S** (solo).
+
+## Colour themes
+
+Yellow `#FCBA00`, Blue `#000F96`, Red `#D12600`, Green `#72D600`, Orange `#FF5900` (default), White `#F1F2F0`. The theme colour is used exactly for the main accent; the panels, text and the track colours are derived from it.

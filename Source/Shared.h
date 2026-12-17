@@ -16,17 +16,17 @@
 struct ColourTheme
 {
     const char* name;
-    float hue;          // 0..1 around the colour wheel
-    float saturation;   // multiplier on every colour's saturation
+    juce::uint32 accentArgb;   // the theme's main colour, exactly as chosen
+    float panelTint;           // how strongly the dark panels pick up the accent's hue (1 = as the base palette)
 };
 
 inline const std::array<ColourTheme, 6> colourThemes { {
-    { "Yellow", 0.145f, 1.00f },
-    { "Blue",   0.585f, 0.95f },
-    { "Red",    0.000f, 1.05f },
-    { "Green",  0.350f, 0.85f },
-    { "Orange", 0.0766f, 1.00f },     // the base palette itself
-    { "White",  0.080f, 0.06f }
+    { "Yellow", 0xFFFCBA00, 1.00f },     // #FCBA00
+    { "Blue",   0xFF000F96, 0.95f },     // #000F96
+    { "Red",    0xFFD12600, 1.05f },     // #D12600
+    { "Green",  0xFF72D600, 0.85f },     // #72D600
+    { "Orange", 0xFFFF5900, 1.00f },     // #FF5900
+    { "White",  0xFFF1F2F0, 0.06f }      // #F1F2F0
 } };
 
 inline constexpr int baseColourTheme = 4;   // Orange
@@ -69,11 +69,35 @@ inline juce::Colour retint(juce::Colour base, int theme)
 {
     const auto& t = colourThemes[static_cast<size_t>(juce::jlimit(0, static_cast<int>(colourThemes.size()) - 1, theme))];
 
+    const juce::Colour themeAccent(t.accentArgb);
+
+    //  The base accent becomes the theme's accent exactly.
+    if (base == baseAccent)
+        return themeAccent;
+
+    float accentH = 0.0f, accentS = 0.0f, accentB = 0.0f;
+    themeAccent.getHSB(accentH, accentS, accentB);
+    float baseH = 0.0f, baseS = 0.0f, baseB = 0.0f;
+    baseAccent.getHSB(baseH, baseS, baseB);
+
     float h = 0.0f, s = 0.0f, b = 0.0f;
     base.getHSB(h, s, b);
 
-    h = std::fmod(h + (t.hue - baseAccent.getHue()) + 1.0f, 1.0f);
-    s = juce::jlimit(0.0f, 1.0f, s * t.saturation);
+    //  Every colour keeps its place relative to the accent on the colour wheel.
+    h = std::fmod(h + (accentH - baseH) + 1.0f, 1.0f);
+
+    if (s >= 0.45f)
+    {
+        //  A colourful colour (amber, the command colour, the track colours) follows the accent's
+        //  saturation and brightness.
+        s = juce::jlimit(0.0f, 1.0f, s * (baseS > 0.0f ? accentS / baseS : 1.0f));
+        b = juce::jlimit(0.0f, 1.0f, b * (baseB > 0.0f ? accentB / baseB : 1.0f));
+    }
+    else
+    {
+        //  The dark panels and the text only take the hue.
+        s = juce::jlimit(0.0f, 1.0f, s * t.panelTint);
+    }
     return juce::Colour::fromHSV(h, s, b, base.getFloatAlpha());
 }
 
@@ -87,7 +111,7 @@ inline void applyColourTheme(int theme)
     lineColour    = retint(baseLineColour, currentColourTheme);
     textColour    = retint(baseTextColour, currentColourTheme);
     dimText       = retint(baseDimText, currentColourTheme);
-    accent        = retint(baseAccent, currentColourTheme);
+    accent        = retint(baseAccent, currentColourTheme);     // exactly the theme's colour
     warnColour    = retint(baseWarnColour, currentColourTheme);
     commandColour = retint(baseCommandColour, currentColourTheme);
 
