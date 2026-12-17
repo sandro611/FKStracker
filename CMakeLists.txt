@@ -38,6 +38,9 @@ juce_add_plugin(FrankensteinTracker2
 
 juce_generate_juce_header(FrankensteinTracker2)
 
+#  The logo, built into the plugin (BinaryData::logo_png).
+juce_add_binary_data(FKStrackerAssets SOURCES Source/Assets/logo.png)
+
 target_sources(FrankensteinTracker2 PRIVATE
     Source/Processor.cpp
     Source/Editor.cpp
@@ -52,6 +55,7 @@ target_compile_definitions(FrankensteinTracker2 PUBLIC
 )
 
 target_link_libraries(FrankensteinTracker2 PRIVATE
+    FKStrackerAssets
     juce::juce_audio_utils
     juce::juce_audio_processors
     juce::juce_dsp

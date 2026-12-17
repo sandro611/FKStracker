@@ -335,7 +335,7 @@ private:
     juce::TextButton undoButton { "UNDO" };
     juce::TextButton redoButton { "REDO" };
 
-    juce::Label brandLabel;
+    juce::ImageComponent logoImage;
     juce::Label subtitleLabel;
     juce::Label patternLabel;
     juce::Label clipLabel;

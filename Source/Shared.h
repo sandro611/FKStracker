@@ -22,11 +22,11 @@ struct ColourTheme
 
 inline const std::array<ColourTheme, 6> colourThemes { {
     { "Yellow", 0xFFFCBA00, 1.00f },     // #FCBA00
-    { "Blue",   0xFF000F96, 0.95f },     // #000F96
+    { "Blue",   0xFF0024F0, 0.95f },     // #0024F0
     { "Red",    0xFFD12600, 1.05f },     // #D12600
     { "Green",  0xFF72D600, 0.85f },     // #72D600
     { "Orange", 0xFFFF5900, 1.00f },     // #FF5900
-    { "White",  0xFFF1F2F0, 0.06f }      // #F1F2F0
+    { "White",  0xFFD4FFFB, 0.06f }      // #D4FFFB
 } };
 
 inline constexpr int baseColourTheme = 4;   // Orange

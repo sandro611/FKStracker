@@ -405,4 +405,4 @@ TRACK FX has a PAN slider in the top row for the track it shows (double-click fo
 
 ## Colour themes
 
-Yellow `#FCBA00`, Blue `#000F96`, Red `#D12600`, Green `#72D600`, Orange `#FF5900` (default), White `#F1F2F0`. The theme colour is used exactly for the main accent; the panels, text and the track colours are derived from it.
+Yellow `#FCBA00`, Blue `#0024F0`, Red `#D12600`, Green `#72D600`, Orange `#FF5900` (default), White `#D4FFFB`. The theme colour is used exactly for the main accent; the panels, text and the track colours are derived from it.

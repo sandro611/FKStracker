@@ -10,6 +10,7 @@
 
 #include "Editor.h"
 #include "Shared.h"
+#include "BinaryData.h"
 
 namespace
 {
@@ -1394,10 +1395,11 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     };
     addAndMakeVisible(themeBox);
 
-    brandLabel.setText("FKStracker", juce::dontSendNotification);
-    brandLabel.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
-    brandLabel.setColour(juce::Label::textColourId, textColour);
-    addAndMakeVisible(brandLabel);
+    //  The logo takes the place of the name.
+    logoImage.setImage(juce::ImageCache::getFromMemory(BinaryData::logo_png, BinaryData::logo_pngSize));
+    logoImage.setImagePlacement(juce::RectanglePlacement::centred);
+    logoImage.setInterceptsMouseClicks(false, false);
+    addAndMakeVisible(logoImage);
     subtitleLabel.setText("Minimodule", juce::dontSendNotification);
     subtitleLabel.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
     subtitleLabel.setColour(juce::Label::textColourId, dimText);
@@ -3012,8 +3014,8 @@ void FrankensteinAudioProcessorEditor::resized()
     minimiseButton.setBounds(getWidth() - 46, 10, 32, 24);
     pinButton.setBounds(getWidth() - 126, 10, 74, 24);
 
-    brandLabel.setBounds(34, 12, 160, 28);
-    subtitleLabel.setBounds(34, 38, 138, 14);
+    logoImage.setBounds(188, 11, 44, 42);
+    subtitleLabel.setBounds(34, 21, 146, 14);
 
     runButton.setBounds(left, 74, 70, 30);
     hostSyncButton.setBounds(100, 74, 100, 30);
