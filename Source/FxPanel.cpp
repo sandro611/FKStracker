@@ -462,6 +462,22 @@ FxPanel::FxPanel(FrankensteinAudioProcessor& processorToUse) : processor(process
     addAndMakeVisible(monoButton);
     monoButton.onClick = [this] { if (!updating) { current.mono = monoButton.getToggleState(); commit(); } };
 
+    styleFxLabel(panLabel);
+    addAndMakeVisible(panLabel);
+    panSlider.setRange(-1.0, 1.0, 0.01);
+    panSlider.setDoubleClickReturnValue(true, 0.0);
+    styleFxSlider(panSlider);
+    addAndMakeVisible(panSlider);
+    panSlider.setTooltip("Pan this track left or right (double-click: centre)");
+    panSlider.onValueChange = [this]
+    {
+        if (updating)
+            return;
+        current.pan = static_cast<float>(panSlider.getValue());
+        panLabel.setText(panText(current.pan), juce::dontSendNotification);
+        commit(false);
+    };
+
     styleFxButton(soloButton, true);
     soloButton.setTooltip("Solo this track (the same solo switch as in the main window)");
     addAndMakeVisible(soloButton);
@@ -646,6 +662,7 @@ void FxPanel::refreshControls()
     eqOnButton.setToggleState(current.eqOn, juce::dontSendNotification);
     monoButton.setToggleState(current.mono, juce::dontSendNotification);
     monoButton.setButtonText(current.mono ? "MONO" : "STEREO");
+    panSlider.setValue(current.pan, juce::dontSendNotification);
     compOnButton.setToggleState(current.compOn, juce::dontSendNotification);
 
     const auto& band = current.eq[static_cast<size_t>(graph->selectedBand)];
@@ -721,6 +738,7 @@ void FxPanel::refreshLabels()
     gainLabel.setText("GAIN   " + juce::String(band.gain, 1) + " dB", juce::dontSendNotification);
     qLabel.setText("WIDTH (Q)   " + juce::String(band.q, 2), juce::dontSendNotification);
 
+    panLabel.setText(panText(current.pan), juce::dontSendNotification);
     hpfFreqLabel.setText("HIGH-PASS FREQUENCY   " + formatFreq(current.hpf.freq), juce::dontSendNotification);
     hpfQLabel.setText("Q   " + juce::String(current.hpf.q, 2), juce::dontSendNotification);
     lpfFreqLabel.setText("LOW-PASS FREQUENCY   " + formatFreq(current.lpf.freq), juce::dontSendNotification);
@@ -763,6 +781,14 @@ void FxPanel::refreshOutputStatus(bool force)
     outputStatusLabel.setText(active ? "TRACK " + juce::String(track + 1) + " OUTPUT: ON IN THE DAW"
                                      : "TRACK " + juce::String(track + 1) + " OUTPUT: OFF - switch it on in the DAW",
                               juce::dontSendNotification);
+}
+
+juce::String FxPanel::panText(float pan)
+{
+    const auto percent = juce::roundToInt(std::abs(pan) * 100.0f);
+    if (percent == 0)
+        return "PAN   CENTRE";
+    return "PAN   " + juce::String(percent) + (pan < 0.0f ? "% LEFT" : "% RIGHT");
 }
 
 void FxPanel::syncSoloButton()
@@ -873,6 +899,9 @@ void FxPanel::resized()
     monoButton.setBounds(top.removeFromLeft(88));
     top.removeFromLeft(8);
     soloButton.setBounds(top.removeFromLeft(66));
+    top.removeFromLeft(14);
+    panLabel.setBounds(top.removeFromLeft(104));
+    panSlider.setBounds(top.removeFromLeft(140).withTrimmedTop(3).withTrimmedBottom(3));
     closeButton.setBounds(top.removeFromRight(84));
 
     // The second row holds the switches of the page that is showing.

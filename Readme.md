@@ -133,8 +133,6 @@ Don't have a Knob? Need a knob? Now you have a knob. CLICK - TURN
 
 *Shift+wheel - Changes the Note
 
-*Alt+wheel  -  Changes the Velocity
-
 Keys **1-9** write an effect to the highlighted line: `1` glide, `2` vibrato, `3` arpeggio,
 `4` roll, `5` delay, `6` cut, `7` stretch, `8` retrigger, `9` reverse.
 
@@ -401,6 +399,6 @@ To build locally: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --bui
 Tests that need no JUCE: `g++ -std=c++17 -O2 -I Source Tests/fx_test.cpp -o fx_test && ./fx_test`
 (and `engine_test.cpp` the same way).
 
-## Wheel on a note
+## Pan
 
-Over a note in the grid: **Shift+wheel** transposes, **Ctrl+wheel** changes the slice, **Alt+wheel** changes the velocity (steps of 4, 1 to 127).
+TRACK FX has a PAN slider in the top row for the track it shows (double-click for centre). Centre leaves the sound untouched; the pan is constant power and is applied after the effects and the mono fold. In the main window the small squares under each track are now marked **M** (mute) and **S** (solo).

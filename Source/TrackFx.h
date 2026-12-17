@@ -92,6 +92,7 @@ struct TrackFxSettings
     bool eqOn = true;
     bool compOn = false;
     bool mono = false;          // fold the track's output to mono (after all effects)
+    float pan = 0.0f;           // -1 = left, 0 = centre, +1 = right (constant power; centre leaves the sound untouched)
     FilterSettings hpf { false, 80.0f, 0.707f };
     FilterSettings lpf { false, 12000.0f, 0.707f };
     std::array<EqBand, kEqBands> eq;
@@ -129,6 +130,7 @@ struct TrackFxSettings
     }
 
     bool monoActive() const { return mono; }
+    bool panActive() const { return std::abs(pan) > 0.001f; }
     bool hpfActive() const { return hpf.on; }
     bool lpfActive() const { return lpf.on; }
 
@@ -160,6 +162,7 @@ struct TrackFxSettings
         hpf.q = std::clamp(hpf.q, 0.3f, 10.0f);
         lpf.freq = std::clamp(lpf.freq, kMinFreq, kMaxFreq);
         lpf.q = std::clamp(lpf.q, 0.3f, 10.0f);
+        pan = std::clamp(pan, -1.0f, 1.0f);
 
         for (auto& band : eq)
         {
@@ -208,7 +211,7 @@ inline std::string toString(const TrackFxSettings& s)
 {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "4 " << (s.eqOn ? 1 : 0) << ' ' << (s.compOn ? 1 : 0);
+    out << "5 " << (s.eqOn ? 1 : 0) << ' ' << (s.compOn ? 1 : 0);
     for (const auto& b : s.eq)
         out << ' ' << b.freq << ' ' << b.gain << ' ' << b.q;
     for (const auto f : s.crossover)
@@ -223,6 +226,7 @@ inline std::string toString(const TrackFxSettings& s)
     out << ' ' << (s.hpf.on ? 1 : 0) << ' ' << s.hpf.freq << ' ' << s.hpf.q
         << ' ' << (s.lpf.on ? 1 : 0) << ' ' << s.lpf.freq << ' ' << s.lpf.q;
     out << ' ' << (s.mono ? 1 : 0);
+    out << ' ' << s.pan;
     return out.str();
 }
 
@@ -232,7 +236,7 @@ inline bool fromString(const std::string& text, TrackFxSettings& s)
     in.imbue(std::locale::classic());
 
     int version = 0, eqOn = 0, compOn = 0;
-    if (!(in >> version >> eqOn >> compOn) || (version < 1 || version > 4))
+    if (!(in >> version >> eqOn >> compOn) || (version < 1 || version > 5))
         return false;
 
     TrackFxSettings loaded;
@@ -283,6 +287,12 @@ inline bool fromString(const std::string& text, TrackFxSettings& s)
         if (!(in >> monoOn))
             return false;
         loaded.mono = monoOn != 0;
+    }
+
+    if (version >= 5)
+    {
+        if (!(in >> loaded.pan))
+            return false;
     }
 
     loaded.sanitize();
@@ -884,7 +894,8 @@ public:
 
     bool isActive() const
     {
-        return settings.monoActive() || settings.hpfActive() || settings.lpfActive() || settings.eqActive()
+        return settings.monoActive() || settings.panActive() || panGainL != 1.0f || panGainR != 1.0f
+               || settings.hpfActive() || settings.lpfActive() || settings.eqActive()
                || settings.compActive() || settings.satActive() || settings.echoActive() || settings.reverbActive();
     }
 
@@ -951,6 +962,35 @@ public:
                 const auto m = 0.5f * (left[i] + right[i]);
                 left[i] = m;
                 right[i] = m;
+            }
+        }
+
+        // Pan: constant power with the centre at unity, so a centred track is not touched. The gains
+        // glide over the block, and the unit stays active until they are back at 1.
+        {
+            float targetL = 1.0f, targetR = 1.0f;
+            if (settings.panActive())
+            {
+                const auto angle = (std::clamp(settings.pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
+                targetL = std::cos(angle) * 1.41421356f;
+                targetR = std::sin(angle) * 1.41421356f;
+            }
+
+            if (targetL != panGainL || targetR != panGainR || targetL != 1.0f || targetR != 1.0f)
+            {
+                const auto n = static_cast<float>(std::max(1, count));
+                const auto stepL = (targetL - panGainL) / n;
+                const auto stepR = (targetR - panGainR) / n;
+                auto gl = panGainL, gr = panGainR;
+                for (int i = 0; i < count; ++i)
+                {
+                    gl += stepL;
+                    gr += stepR;
+                    left[i] *= gl;
+                    right[i] *= gr;
+                }
+                panGainL = targetL;
+                panGainR = targetR;
             }
         }
     }
@@ -1060,6 +1100,7 @@ private:
     double sampleRate = 44100.0;
     TrackFxSettings settings;
     std::array<Biquad, 2> hpfFilters, lpfFilters;
+    float panGainL = 1.0f, panGainR = 1.0f;
     std::array<std::array<Biquad, 2>, kEqBands> eqFilters;
     std::array<bool, kEqBands> eqBandOn {};
     std::array<Split, kCrossovers> splits;

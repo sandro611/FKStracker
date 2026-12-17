@@ -871,10 +871,9 @@ void TrackerGrid::mouseDoubleClick(const juce::MouseEvent& event)
 void TrackerGrid::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
 {
     // A plain wheel scrolls the lines (the viewport around the grid does it).
-    // Shift+wheel changes the note of the cell under the mouse, Ctrl+wheel its slice,
-    // Alt+wheel its velocity.
+    // Shift+wheel changes the note of the cell under the mouse, Ctrl+wheel its slice.
     // With an effect key (1 to 9) held, the wheel edits that effect's parameter instead.
-    if (!(event.mods.isCtrlDown() || event.mods.isCommandDown() || event.mods.isShiftDown() || event.mods.isAltDown()))
+    if (!(event.mods.isCtrlDown() || event.mods.isCommandDown() || event.mods.isShiftDown()))
     {
         if (const auto key = heldEffectKey(); key != 0)
         {
@@ -898,14 +897,7 @@ void TrackerGrid::mouseWheelMove(const juce::MouseEvent& event, const juce::Mous
     const auto direction = wheel.deltaY > 0.0f ? 1 : -1;
     if (cell.note >= 0)
     {
-        if (event.mods.isAltDown())
-        {
-            // Velocity: four steps per notch.
-            cell.velocity = juce::jlimit(1, 127, cell.velocity + direction * 4);
-            if (onStatus)
-                onStatus("VELOCITY " + juce::String(cell.velocity) + "  (hex " + hexByte(cell.velocity) + ")");
-        }
-        else if (event.mods.isShiftDown())
+        if (event.mods.isShiftDown())
             cell.note = juce::jlimit(0, 127, cell.note + direction);
         else
             cell.slice = (cell.slice + direction + processor.getSliceCount(track)) % processor.getSliceCount(track);
@@ -1475,7 +1467,7 @@ FrankensteinAudioProcessorEditor::FrankensteinAudioProcessorEditor(FrankensteinA
     fitAutoButton.setColour(juce::TextButton::textColourOffId, textColour);
     addAndMakeVisible(fitAutoButton);
     setupLabel(hotkeyLabel, "KEYS   quick effects: 1 or X extend, 2 vibrato, 3 arp, 4 roll, 5 delay, 6 cut, 7 stretch, 8 retrigger, 9 reverse, U slide up, N slide down, T tremolo, A volume slide, P pan, O offset, W window, L level (hold the key + wheel over a cell, wheel button = next value)   Enter write   Drag a note to move it (Ctrl: copy)   Ctrl+Z undo (15 steps)   Ctrl+Y redo   Del delete note   Ctrl+C / Ctrl+V copy / paste   Wheel scroll   Ctrl+Wheel slice");
-    defaultFooter = "CLICK: highlight line    DOUBLE CLICK: write / clear note    WHEEL: scroll    SHIFT + WHEEL: transpose    CTRL + WHEEL: slice    ALT + WHEEL: velocity    "
+    defaultFooter = "CLICK: highlight line    DOUBLE CLICK: write / clear note    WHEEL: scroll    SHIFT + WHEEL: transpose    CTRL + WHEEL: slice    "
                     "HOLD 1-9 + WHEEL: edit effect    + WHEEL BUTTON: next parameter    RIGHT CLICK: clear cell";
     setupLabel(footerLabel, defaultFooter);
     grid.onStatus = [this](const juce::String& text) { showFooterMessage(text); };

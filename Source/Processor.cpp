@@ -211,6 +211,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout FrankensteinAudioProcessor::
         layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "mono"), 1 },
                                                               tName + " Mono", false));
 
+        layout.push_back(std::make_unique<AudioParameterFloat>(ParameterID { trkParamId(channel, "pan"), 1 },
+                                                               tName + " Pan", juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+
         // HPF / LPF filters
         layout.push_back(std::make_unique<AudioParameterBool>(ParameterID { trkParamId(channel, "hpfOn"), 1 },
                                                               tName + " HPF On", false));
@@ -336,6 +339,7 @@ void FrankensteinAudioProcessor::cacheParameterPointers()
 
         auto& fp = cache.fx[index];
         fp.mono = parameters.getRawParameterValue(trkParamId(channel, "mono"));
+        fp.pan = parameters.getRawParameterValue(trkParamId(channel, "pan"));
         fp.hpfOn = parameters.getRawParameterValue(trkParamId(channel, "hpfOn"));
         fp.hpfFreq = parameters.getRawParameterValue(trkParamId(channel, "hpfFreq"));
         fp.hpfQ = parameters.getRawParameterValue(trkParamId(channel, "hpfQ"));
@@ -408,7 +412,7 @@ void FrankensteinAudioProcessor::registerParameterListeners()
                                "loop", "reverse", "normalize", "timeMode", "fitLines", "sampleBpm", "slices" })
             add(trkParamId(channel, s));
 
-        for (const auto* s : { "mono", "hpfOn", "hpfFreq", "hpfQ", "lpfOn", "lpfFreq", "lpfQ", "eqOn", "compOn",
+        for (const auto* s : { "mono", "pan", "hpfOn", "hpfFreq", "hpfQ", "lpfOn", "lpfFreq", "lpfQ", "eqOn", "compOn",
                                "xover1", "xover2", "xover3",
                                "satOn", "satDrive", "satWarmth", "satTone", "satMix", "satOutput",
                                "echoOn", "echoSync", "echoTime", "echoLines", "echoFeedback", "echoTone", "echoPingPong", "echoMix",
@@ -567,6 +571,7 @@ fx::TrackFxSettings FrankensteinAudioProcessor::readTrackFxFromParameters(int ch
     fx::TrackFxSettings s;
 
     s.mono = fp.mono->load() > 0.5f;
+    s.pan = fp.pan->load();
     s.hpf.on = fp.hpfOn->load() > 0.5f;
     s.hpf.freq = fp.hpfFreq->load();
     s.hpf.q = fp.hpfQ->load();
@@ -630,6 +635,7 @@ void FrankensteinAudioProcessor::pushTrackFxToParameters(int channel, const fx::
     gPushingParameters = true;
 
     setParamPlain(parameters, trkParamId(channel, "mono"), s.mono ? 1.0f : 0.0f);
+    setParamPlain(parameters, trkParamId(channel, "pan"), s.pan);
     setParamPlain(parameters, trkParamId(channel, "hpfOn"), s.hpf.on ? 1.0f : 0.0f);
     setParamPlain(parameters, trkParamId(channel, "hpfFreq"), s.hpf.freq);
     setParamPlain(parameters, trkParamId(channel, "hpfQ"), s.hpf.q);

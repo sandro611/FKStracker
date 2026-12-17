@@ -81,6 +81,9 @@ private:
     juce::TextButton ownOutputButton { "OWN OUTPUT" };
     juce::TextButton monoButton { "STEREO" };
     juce::TextButton soloButton { "SOLO" };
+    juce::Label panLabel;
+    WheelSlider panSlider;
+    static juce::String panText(float pan);
     void syncSoloButton();
     juce::TextButton resetEffectsButton { "RESET EFFECTS" };
     juce::TextButton testToneButton { "TEST TONE" };

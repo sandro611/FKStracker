@@ -370,8 +370,8 @@ private:
 
     std::array<juce::Label, FrankensteinAudioProcessor::channelCount> trackLabels;
     std::array<WheelSlider, FrankensteinAudioProcessor::channelCount> trackGains;
-    std::array<juce::ToggleButton, FrankensteinAudioProcessor::channelCount> trackMutes;
-    std::array<juce::ToggleButton, FrankensteinAudioProcessor::channelCount> trackSolos;
+    std::array<LetterToggle, FrankensteinAudioProcessor::channelCount> trackMutes;
+    std::array<LetterToggle, FrankensteinAudioProcessor::channelCount> trackSolos;
     std::unique_ptr<ComboAttachment> patternAttachment;
     std::unique_ptr<ComboAttachment> lengthAttachment;
     std::unique_ptr<ComboAttachment> clipModeAttachment;

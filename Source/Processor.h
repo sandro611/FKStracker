@@ -303,6 +303,7 @@ private:
     struct TrackFxParamPointers
     {
         std::atomic<float>* mono = nullptr;
+        std::atomic<float>* pan = nullptr;
         std::atomic<float>* hpfOn = nullptr;
         std::atomic<float>* hpfFreq = nullptr;
         std::atomic<float>* hpfQ = nullptr;

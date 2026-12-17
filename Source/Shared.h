@@ -135,6 +135,27 @@ inline juce::String formatSeconds(int frames, double sampleRate)
     return juce::String(static_cast<double>(frames) / sampleRate, 3) + " s";
 }
 
+//  A small square toggle with a letter in it (M for mute, S for solo). Lit squares are filled.
+class LetterToggle final : public juce::ToggleButton
+{
+public:
+    void paintButton(juce::Graphics& g, bool highlighted, bool) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(2.0f);
+        const auto on = getToggleState();
+        const auto fill = findColour(juce::ToggleButton::tickColourId);
+
+        g.setColour(on ? fill : panelRaised);
+        g.fillRoundedRectangle(area, 3.0f);
+        g.setColour(on ? fill : (highlighted ? textColour : lineColour.brighter(0.35f)));
+        g.drawRoundedRectangle(area.reduced(0.5f), 3.0f, 1.2f);
+
+        g.setColour(on ? background : (highlighted ? textColour : findColour(juce::ToggleButton::textColourId)));
+        g.setFont(juce::Font(juce::FontOptions(juce::jmin(13.0f, area.getHeight() * 0.62f), juce::Font::bold)));
+        g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred, false);
+    }
+};
+
 //  Slider with middle-click + wheel control:
 //  Hover over any slider, click the wheel (or hold it) and turn.
 //  Moving off the slider or middle-clicking again disarms wheel control.

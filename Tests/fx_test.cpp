@@ -674,8 +674,44 @@ static void testFullChainCpu()
     CHECK(secs < 3.0, "too slow");
 }
 
+static void testPanAndMono()
+{
+    //  Centre: untouched. Hard left / right: the far side is silent. Mono: both sides equal.
+    const int n = 2048;
+    auto run = [&](float pan, bool mono, std::vector<float>& l, std::vector<float>& r)
+    {
+        fx::TrackFxSettings s;
+        s.pan = pan;
+        s.mono = mono;
+        fx::TrackFx unit;
+        unit.prepare(kSR);
+        unit.configure(s);
+        l.assign(n, 0.5f);
+        r.assign(n, 0.25f);
+        for (int block = 0; block < 4; ++block)     // let the gains settle
+            unit.process(l.data() + block * 512, r.data() + block * 512, 512);
+    };
+
+    std::vector<float> l, r;
+    run(0.0f, false, l, r);
+    CHECK(std::fabs(l[n - 1] - 0.5f) < 1e-6f && std::fabs(r[n - 1] - 0.25f) < 1e-6f, "centred pan changed the sound");
+    run(-1.0f, false, l, r);
+    CHECK(std::fabs(r[n - 1]) < 1e-4f && l[n - 1] > 0.5f, "hard left should silence the right side");
+    run(1.0f, false, l, r);
+    CHECK(std::fabs(l[n - 1]) < 1e-4f && r[n - 1] > 0.25f, "hard right should silence the left side");
+    run(0.0f, true, l, r);
+    CHECK(std::fabs(l[n - 1] - r[n - 1]) < 1e-6f && std::fabs(l[n - 1] - 0.375f) < 1e-6f, "mono should average the sides");
+
+    fx::TrackFxSettings s, back;
+    s.pan = -0.35f;
+    s.mono = true;
+    CHECK(fx::fromString(fx::toString(s), back) && std::fabs(back.pan + 0.35f) < 1e-4f && back.mono, "pan / mono not saved");
+    std::printf("pan and mono ok\n");
+}
+
 int main()
 {
+    testPanAndMono();
     testFlatEqIsOff();
     testEqBell();
     testEqShelves();
