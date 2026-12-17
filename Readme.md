@@ -133,6 +133,8 @@ Don't have a Knob? Need a knob? Now you have a knob. CLICK - TURN
 
 *Shift+wheel - Changes the Note
 
+*Alt+wheel  -  Changes the Velocity
+
 Keys **1-9** write an effect to the highlighted line: `1` glide, `2` vibrato, `3` arpeggio,
 `4` roll, `5` delay, `6` cut, `7` stretch, `8` retrigger, `9` reverse.
 
