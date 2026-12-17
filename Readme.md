@@ -398,3 +398,7 @@ To build locally: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --bui
 (Linux needs JUCE's usual dev packages: ALSA, X11, freetype, fontconfig, GL).
 Tests that need no JUCE: `g++ -std=c++17 -O2 -I Source Tests/fx_test.cpp -o fx_test && ./fx_test`
 (and `engine_test.cpp` the same way).
+
+## Wheel on a note
+
+Over a note in the grid: **Shift+wheel** transposes, **Ctrl+wheel** changes the slice, **Alt+wheel** changes the velocity (steps of 4, 1 to 127).
