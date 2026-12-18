@@ -28,7 +28,7 @@ Each track's sample has a **TIME** mode (the row under the sample controls):
 **AUTO** works out the number of lines (or, in Keep tempo, the sample BPM) that matches
 the sample's length at the current tempo. Loops are rounded to whole beats.
 
-How it works: a time-domain stretcher (WSOLA) lays short overlapping grains of the
+How it works: a time-domain stretcher (STFT/WSOLA) lays short overlapping grains of the
 sample end to end at the speed the tempo asks for, nudging each one so the waveform
 lines up with the last, which keeps drums and loops tight. A resampler then applies
 the pitch, and the stretcher compensates, so tempo and pitch are set independently.
@@ -132,6 +132,8 @@ Don't have a Knob? Need a knob? Now you have a knob. CLICK - TURN
 *Ctrl+wheel - Changes the Slice
 
 *Shift+wheel - Changes the Note
+
+*Alt+wheel - Changes the Velocity
 
 Keys **1-9** write an effect to the highlighted line: `1` glide, `2` vibrato, `3` arpeggio,
 `4` roll, `5` delay, `6` cut, `7` stretch, `8` retrigger, `9` reverse.
